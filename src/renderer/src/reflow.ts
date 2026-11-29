@@ -66,6 +66,8 @@ export interface ReflowBlock {
     | 'para-cont'
     | 'algorithm'
     | 'ref-entry'
+  /** 表题排在表体裁图下方（原文版式如此） */
+  captionBelow?: boolean
 }
 
 interface RawTextItem {
@@ -125,6 +127,9 @@ export interface Line {
   fontKind?: 'serif' | 'sans' | 'mono'
   /** 原文该行是否粗体（标题判定辅助） */
   bold?: boolean
+  /** 行首是粗体小标题、其后还有非粗正文（"Datasets. We use …"）：
+   *  强制另起一段——这类段落常常没有首行缩进 */
+  leadBold?: boolean
   /** 首页模板强制块类型（Elsevier 报头/作者/关键词/摘要带），跳过启发式 */
   forceKind?: 'heading' | 'paragraph' | 'meta'
   /** 数学字体字符的宽度占比 */
@@ -143,8 +148,14 @@ export interface Line {
   html: string
   /** 图片行：裁剪 dataURL */
   image?: string
+  /** 图片行在页面上的矩形（top-down pt），供阅读器判断与矢量兜底裁图是否同一张图 */
+  imgRect?: { x0: number; y0: number; x1: number; y1: number }
   /** 表格区域：该行为表注，附带整表渲染矩形（top-down pt） */
   tableZone?: { x0: number; x1: number; y0: number; y1: number }
+  /** 表注排在表体下方（CVPR/ICML/Springer）：渲染时表题放在裁图之后 */
+  tableCapBelow?: boolean
+  /** 本行是某一表注的折行续行/表题附注（值 = 表注首行）：建表块时并入表题 */
+  capCont?: Line
   /** tableZone 实为算法框（"Algorithm N" + 伪代码体）→ 块 role=algorithm */
   tableAlgo?: boolean
   /** tableZone 内的文本行（相对 rect 左上角，供可选中文字覆盖层） */
@@ -390,9 +401,14 @@ function fragsToLines(frags: Frag[], pageHeight: number, page: number): Line[] {
 function orderLocalColumns(lines: Line[]): Line[] {
   const topDown = (a: Line, b: Line) => a.yTop - b.yTop || a.x0 - b.x0
   // 悬挂列表的编号行 "(1)" 是行内标记，不是独立栏；参与聚簇会被误判成
-  // 左栏并把列表项排到正文前面
+  // 左栏并把列表项排到正文前面。参考文献的条目标记同理（"[8]" 单独成行、
+  // Science China 的纯数字条目号）：整页文献时标记列与条目正文会被当成并排两栏，
+  // 全部标记排在一起、条目文字另成一片
   const isMarker = (l: Line) =>
-    /^\(\d{1,2}\)$/.test(l.text.trim()) || /^\d{1,2}[.)]$/.test(l.text.trim())
+    /^\(\d{1,2}\)$/.test(l.text.trim()) ||
+    /^\d{1,2}[.)]$/.test(l.text.trim()) ||
+    /^\[\s*\d{1,3}\s*\]$/.test(l.text.trim()) ||
+    /^\d{1,3}$/.test(l.text.trim())
   const detectable = lines.filter((l) => !isMarker(l))
   const byX = [...detectable].sort((a, b) => a.x0 - b.x0)
   const clusters: { lines: Line[]; x0max: number; x1max: number; minY: number; maxY: number }[] = []
@@ -528,19 +544,6 @@ export function orderLines(lines: Line[], pageWidth: number, pageHeight?: number
 
   const realSpanning = bodyMain.filter((l) => isSpanning(l) && !isNarrowFormula(l))
   const midFormulas = bodyMain.filter((l) => isSpanning(l) && isNarrowFormula(l))
-  // 单栏页的识别不能只看"通栏行占比"：整页只有少数图表的页面里，
-  // 图内标签把 left/right 凑够数就会误判双栏（MDPI 第 12 页 Figure 7）。
-  // 真正的通栏正文行同时顶到左右页边；双栏页的跨栏标题/图注不会。
-  const fullWidthProse = realSpanning.filter(
-    (l) =>
-      l.page !== 1 &&
-      l.text.trim().length > 60 &&
-      l.x0 < pageWidth * 0.16 &&
-      l.x1 > pageWidth * 0.84
-  ).length
-  if (realSpanning.length >= bodyMain.length * 0.25 || fullWidthProse >= 2) {
-    return [...orderLocalColumns(mainSorted), ...sidebar.sort(topDown)] // 大量整行 → 单栏
-  }
 
   // 跨栏行（标题/作者/通栏图表）不能进 left/right——此前它们会被双栏判定直接丢弃
   // 分类必须互斥完备：右栏短行（x0≥mid 但 x1≤mid+gutter，如公式编号）
@@ -548,33 +551,85 @@ export function orderLines(lines: Line[], pageWidth: number, pageHeight?: number
   const rest = bodyMain.filter((l) => !isSpanning(l))
   const left = rest.filter((l) => l.x1 <= mid)
   const right = rest.filter((l) => l.x1 > mid)
-  // 窄公式行按几何中心归入所在栏
-  for (const l of midFormulas) {
-    ;((l.x0 + l.x1) / 2 < mid + gutter ? left : right).push(l)
-  }
-  if (left.length >= 3 && right.length >= 3 && left.length + right.length >= rest.length * 0.8) {
-    const headOrdered = useMix
-      ? [
-          ...headWide.sort(topDown),
-          ...headMain.filter((l) => l.x1 <= mid + gutter).sort(topDown)
-        ]
-      : [...headMain.sort(topDown), ...realSpanning.sort(topDown)]
+  // 栏判定只数正文行（≥6 词、有足够宽度）。图内标签/坐标刻度也是短行，
+  // 只看行数会把"单栏正文 + 一张左右都有标签的图"误判成双栏（MDPI 第 12 页
+  // Figure 7）；反过来，双栏页顶部/底部的通栏图注是跨栏正文行，不能用
+  // "通栏正文行 ≥2 ⇒ 单栏"去判，否则整页按 y 序把两栏逐行交错
+  // （CVPR 版式每页都有通栏图，实测 AnomalyAgent 第 2–9 页全乱）
+  const prose = (l: Line): boolean => l.wordCount >= 6 && l.x1 - l.x0 >= pageWidth * 0.22
+  const leftP = left.filter(prose).length
+  const rightP = right.filter(prose).length
+  const spanP = realSpanning.filter(prose).length
+  const colP = leftP + rightP
+  const twoColumn =
+    (left.length >= 3 &&
+      right.length >= 3 &&
+      // 两栏里的正文行不能少于通栏正文行
+      colP >= spanP &&
+      // 有正文行时两侧都得有正文行；整页一行正文都没有（纯图表/短行）时
+      // 退回按行数判
+      (colP === 0 || (leftP >= 2 && rightP >= 2) || (leftP >= 1 && rightP >= 1 && colP >= 4))) ||
+    // 版面被通栏表格占满、页底只剩几行分栏排的正文（Elsevier："Data availability"
+    // 与 "References" 同 y 各占一栏，左 2 行右 4 行）：行数不够上面的阈值，但两侧
+    // 各有正文行、没有通栏正文，仍是双栏。首页另有混合版式逻辑，不在此列
+    (lines[0].page > 1 &&
+      cut < Number.POSITIVE_INFINITY &&
+      spanP === 0 &&
+      leftP >= 1 &&
+      rightP >= 1)
+  const dbgOrder = (globalThis as { __plOrderPage?: number }).__plOrderPage === lines[0]?.page
+  if (twoColumn) {
+    if (!useMix) {
+      // 首页之外的双栏页按「横向条带」排序：通栏元素（图/表/图注/宽公式）
+      // 是条带分隔线，夹在上下两段双栏正文之间；旧逻辑把全部通栏行提到
+      // 页首，页中/页底的通栏图表会跑到它上方那段正文的前面
+      const out: Line[] = []
+      let bandL: Line[] = []
+      let bandR: Line[] = []
+      const flushBand = (): void => {
+        out.push(...bandL.sort(topDown), ...bandR.sort(topDown))
+        bandL = []
+        bandR = []
+      }
+      for (const l of mainSorted) {
+        if (isSpanning(l)) {
+          flushBand()
+          out.push(l)
+        } else if (cut < Number.POSITIVE_INFINITY && l.yTop < cut) {
+          // 第一处双栏证据之上：页首的栏宽标题/左栏起始行，按 y 直接输出
+          flushBand()
+          out.push(l)
+        } else (l.x1 <= mid ? bandL : bandR).push(l)
+      }
+      flushBand()
+      return [...out, ...sidebar.sort(topDown)]
+    }
+    // 首页（混合版式）：顶部通栏 + 下方双栏
+    // 窄公式行按几何中心归入所在栏
+    for (const l of midFormulas) {
+      ;((l.x0 + l.x1) / 2 < mid + gutter ? left : right).push(l)
+    }
     // 首页页脚（通讯邮箱/doi/版权/收稿日期）在左栏 x 位置、但位于两栏正文
     // 之下：按 y 单独摘出放到双栏之后，否则会被读成左栏正文末尾
-    const footCut = useMix && pageHeight ? pageHeight * 0.82 : Number.POSITIVE_INFINITY
+    const footCut = pageHeight ? pageHeight * 0.82 : Number.POSITIVE_INFINITY
     // 只把左栏底部的页脚行摘出：右栏正文可能一直排到页面底部
     // （MSF 首页右栏引言到 y=718，之前的全局 y 阈值把引言尾巴拆成页脚，
     // 和左栏作者简介按 y 交错）
     const isFoot = (l: Line) => l.yTop > footCut && l.x1 <= mid + gutter
     return [
-      ...headOrdered,
-      ...(useMix ? realSpanning : []).sort(topDown),
+      ...headWide.sort(topDown),
+      ...headMain.filter((l) => l.x1 <= mid + gutter).sort(topDown),
+      ...realSpanning.sort(topDown),
       ...left.filter((l) => !isFoot(l)).sort(topDown),
       ...right.filter((l) => !isFoot(l)).sort(topDown),
       ...[...left, ...right].filter(isFoot).sort(topDown),
       ...sidebar.sort(topDown)
     ]
   }
+  if (dbgOrder)
+    console.log(
+      `[order-dbg] p${lines[0]?.page} twoColumn=${twoColumn} cut=${cut} left=${left.length} right=${right.length} leftP=${leftP} rightP=${rightP} spanP=${spanP} colP=${colP} realSpanning=${realSpanning.length} midFormulas=${midFormulas.length} sidebar=${sidebar.length}`
+    )
   return [...orderLocalColumns(mainSorted), ...sidebar.sort(topDown)]
 }
 
@@ -645,6 +700,52 @@ function isFormulaLine(l: Line): boolean {
   return l.charMathRatio >= 0.08 && l.shortFragRatio >= 0.65 && l.fragCount >= 6
 }
 
+/** 多行公式的续行：以运算符/括号起头、带函数名，没有等号和编号——
+ *  "+ I[format(ŷ)] − λT max(0,T −Tmax),"。isFormulaLine 因含 "format" "max"
+ *  两个长词判为正文，随后被"前段无句号 + 后段小写开头"的续段规则并进 "where …" 段。
+ *  去掉函数名后没有任何散文词即是公式续行 */
+export function isFormulaContinuationText(t: string): boolean {
+  const s = t.trim()
+  if (s.length < 6 || s.length > 80) return false
+  if (!/^[+\-−±=·×(\[\u2212\u2264\u2265]/.test(s)) return false
+  const noFn = s.replace(/\b[A-Za-z]{1,}\s*\(/g, '(')
+  const proseWords = (noFn.match(/[A-Za-z]{3,}/g) ?? []).filter(
+    (w) => !MATH_WORD_RE.test(w) && /[aeiouAEIOU]/.test(w)
+  )
+  return proseWords.length === 0
+}
+
+/** 紧贴公式下缘、横向重叠的单行"公式续行"段落并回公式块（裁图与文本都完整） */
+function absorbFormulaContinuation(blocks: ReflowBlock[], bodySize: number): void {
+  for (let i = blocks.length - 2; i >= 0; i--) {
+    const f = blocks[i]
+    if (f.kind !== 'formula' || !f.rect) continue
+    let j = i + 1
+    while (j < blocks.length) {
+      const n = blocks[j]
+      if (n.kind !== 'paragraph' || n.role || n.page !== f.page) break
+      if (n.top === undefined || n.left === undefined) break
+      const fs = Math.max(n.firstFontSize ?? bodySize, 6)
+      const bottom = n.bottom ?? n.top + fs
+      // 只收单行块：多行块是正文段
+      if (bottom - n.top > fs * 1.9) break
+      if (n.top < f.rect.y1 - bodySize * 0.9 || n.top > f.rect.y1 + bodySize * 1.8) break
+      const nx1 = n.right ?? n.left
+      if (nx1 < f.rect.x0 + 2 || n.left > f.rect.x1 - 2) break
+      if (!isFormulaContinuationText(n.text)) break
+      f.text = `${f.text} ${n.text}`.replace(/\s+/g, ' ')
+      if (n.html) f.html = `${f.html ?? ''} ${n.html}`
+      f.rect = {
+        x0: Math.min(f.rect.x0, n.left),
+        x1: Math.max(f.rect.x1, nx1),
+        y0: f.rect.y0,
+        y1: Math.max(f.rect.y1, bottom + Math.max(4, fs * 0.5))
+      }
+      blocks.splice(j, 1)
+    }
+  }
+}
+
 /** 文本模式章节标题：罗马数字/字母编号（"I. INTRODUCTION"、"A. Pseudo-Label"），
  *  IEEE/Elsevier 小写大写章节标题字号与正文相同，字号启发式抓不到 */
 // Springer 用 "1 Introduction"（数字后无点）；Elsevier/IEEE 用 "1." / "I."
@@ -656,6 +757,11 @@ function isSectionHeadingText(t: string): boolean {
   if (!SECTION_HEADING_RE.test(s)) return false
   const words = s.split(/\s+/)
   if (words.length > 12) return false
+  // 数字编号后没有点号的形态（"3.1 Problem definition"）与正文行同形：
+  // 正文行以小数/版本号起头时（"3.1 Flash Image Preview, resulting in 2772 …"）
+  // 带逗号/分号，标题不会
+  if (/^\d{1,2}(?:\.\d{1,2})+\s/.test(s) && !/^\d{1,2}(?:\.\d{1,2})+\.\s/.test(s) && /[,;]/.test(s))
+    return false
   // 数字编号（"2.1."）也必须放行；旧正则只匹配字母开头，数字章节标题
   // 会被并进上一段（MDPI "2.1. Convolutional Layer"）
   return /^(?:[A-Z]|\d)/.test(s)
@@ -754,6 +860,65 @@ export function mergeVisualLines(lines: Line[], bodySize: number): void {
         }
         if (group.length < 2) continue
       }
+      // 标题编号与标题文字被拆成同基线的两条行（"3.1" + "Problem definition"、
+      // "2" + "Related Work"）：拼回一条，否则一个标题变成两个。两条都必须是
+      // 标题样式（粗体），间距在一个词宽以内，且这一视觉行只有这两条
+      //（表格行通常 ≥3 个单元格，不能跨单元格合并）
+      {
+        // 纯数字 "4" 的 shortFragRatio=1，按 isMathishLine 会被当成公式碎片；
+        // 这里只排除带数学字符/编号的行
+        const headingish = (l: Line): boolean =>
+          !!l.bold &&
+          !isCaptionText(l.text) &&
+          !l.eqNumbered &&
+          l.charMathRatio < 0.1
+        const gp = group.filter((l) => !l.skip).sort((a, b) => a.x0 - b.x0)
+        // 图表标签与图表题名同基线分行（"Table 3" + "Performance under…"、
+        // "Fig. 3" + "Architecture of…"）：Elsevier 常把粗体标签与题名排成两段
+        const bareLabel = (l: Line): boolean =>
+          /^(?:table|tab\.|fig\.|figure|algorithm|图|表)\s*(?:[IVXLC]{1,6}|\d+)[.:：]?$/i.test(
+            l.text.trim()
+          )
+        // 相邻两条片段按"栏内间隔 ≤2.5 字高"成组：编号 + 标题文字必须独占一组
+        //（表格行通常 ≥3 个单元格，不能跨单元格合并），但同基线另一栏的正文
+        // 不算在内——CVPR 的 "4" + "Experiments" 与右栏 "performance." 同 y，
+        // 按整条视觉行数片段会漏掉合并，标题裂成两个块
+        for (let k = 1; k < gp.length; k++) {
+          const a = gp[k - 1]
+          const b = gp[k]
+          const gap = b.x0 - a.x1
+          if (gap < -2 || gap > bodySize * 2.5) continue
+          // 这一对附近（两侧 2.5 字高内）不能有别的短片段：那是同一行的第三个单元格。
+          // 邻栏的正文行（栏距常只有 18pt，不到 2.5 字高）是长行，不算在内——
+          // ICML 的 "B" + "Further Experiments" 与左栏正文同 y，曾因此漏合并
+          const near = (c: Line): boolean => {
+            const d = c.x1 <= a.x0 ? a.x0 - c.x1 : c.x0 >= b.x1 ? c.x0 - b.x1 : Number.NaN
+            return d >= 0 && d <= bodySize * 2.5 && c.wordCount <= 6
+          }
+          const lone = !gp.some((c, ci) => ci !== k - 1 && ci !== k && near(c))
+          if (!lone) continue
+          const numbered =
+            headingish(a) &&
+            headingish(b) &&
+            // 数字章节号（"4" / "3.1"）或附录字母号（ICML/ACL 的 "A" + "Experimental Details"）
+            (/^\d{1,2}(?:\.\d{1,2})*\.?$/.test(a.text.trim()) || /^[A-Z]$/.test(a.text.trim())) &&
+            /^[A-Z\u4e00-\u9fff]/.test(b.text.trim())
+          const labelled = bareLabel(a) && b.text.trim().length > 3 && !bareLabel(b)
+          if (!(numbered || labelled)) continue
+          a.text = `${a.text.trim()} ${b.text.trim()}`
+          // 两段都有富文本时拼接（保住标题的粗体），否则退回纯文本
+          a.rich = a.rich !== undefined && b.rich !== undefined ? `${a.rich} ${b.rich}` : undefined
+          a.html = a.rich ?? a.text
+          a.x1 = Math.max(a.x1, b.x1)
+          a.wordCount = a.text.split(/\s+/).filter(Boolean).length
+          a.fragCount = a.wordCount
+          b.skip = true
+          const bi = group.indexOf(b)
+          if (bi >= 0) group.splice(bi, 1)
+          break
+        }
+        if (group.every((l) => l.skip) || group.length < 2) continue
+      }
       // 作者行常被拆成逐词片段且不含数学记号（"Liang Jiang (" / ") , Chuanlong
       // Ding ("…）：首页标题下方的短片段行按「姓名行」放宽合并
       const nameRow =
@@ -762,7 +927,64 @@ export function mergeVisualLines(lines: Line[], bodySize: number): void {
         group.length >= 2 &&
         group.some((l) => /[()]/.test(l.text)) &&
         group.every((l) => l.text.trim().length < 40)
-      if (!nameRow && !group.some((l) => isMathishLine(l))) continue
+      if (!nameRow && !group.some((l) => isMathishLine(l))) {
+        // 两端对齐把词距拉大时，MuPDF 会把一条正文行拆成逐词行（行内粗体小标题
+        // "Hyperparameters / For / each / backbone / and"，ICML 附录）。粗体首词
+        // 被单独判成标题、其余另起一段。相邻间隙 ≤1.15 字高（栏间距不小于 1.3 字高）、
+        // 左片段停在句中、且各片段 x0 不与上下行的片段对齐（表格单元格上下对齐）→ 拼回一条
+        const ws = [...group].sort((a, b) => a.x0 - b.x0)
+        // 先按间隙切分成连续片段组（同基线邻栏的正文行与它们隔着栏距，不在一组）
+        const runsW: Line[][] = []
+        for (const f of ws) {
+          const lastRun = runsW[runsW.length - 1]
+          const prevF = lastRun?.[lastRun.length - 1]
+          if (!prevF || f.x0 - prevF.x1 > (prevF.fontSize || bodySize) * 1.15 || f.x0 - prevF.x1 < -1)
+            runsW.push([f])
+          else lastRun.push(f)
+        }
+        for (const runW of runsW) {
+          if (runW.length < 2) continue
+          let stretched =
+            runW.every((l) => l.fontSize >= bodySize * 0.8) &&
+            !/[.!?:;]["'”’)\]]*$/.test(runW[runW.length - 2].text.trim())
+          for (const f of runW.slice(1)) {
+            if (!stretched) break
+            const aligned = pageLines.filter(
+              (o) =>
+                o !== f &&
+                !o.skip &&
+                Math.abs(o.x0 - f.x0) <= 2 &&
+                Math.abs(o.yTop - f.yTop) <= 80 &&
+                Math.abs(o.yTop - f.yTop) > 3
+            ).length
+            if (aligned >= 2) stretched = false
+          }
+          if (!stretched) continue
+          const headW = runW[0]
+          const firstBold = !!headW.bold
+          const allBold = runW.every((l) => l.bold)
+          headW.text = runW
+            .map((f) => f.text.trim())
+            .filter(Boolean)
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+          headW.rich = runW.every((f) => f.rich !== undefined) ? runW.map((f) => f.rich).join(' ') : undefined
+          headW.html = headW.rich ?? headW.text
+          headW.x0 = Math.min(...runW.map((f) => f.x0))
+          headW.x1 = Math.max(...runW.map((f) => f.x1))
+          headW.bold = allBold
+          headW.leadBold = firstBold && !allBold
+          headW.wordCount = headW.text.split(/\s+/).filter(Boolean).length
+          headW.fragCount = headW.wordCount
+          const charsW = headW.text.replace(/\s/g, '')
+          let mcW = 0
+          for (const ch of charsW) if (MATH_CHAR_RE.test(ch)) mcW++
+          headW.charMathRatio = charsW.length ? mcW / charsW.length : 0
+          for (let k = 1; k < runW.length; k++) runW[k].skip = true
+        }
+        continue
+      }
       group.sort((a, b) => a.x0 - b.x0)
       // 组内含散文片段时，横向大缝隙是栏间距而不是行内碎片：
       // Eksp 首页的 "▪ 高亮条目" 与右侧 Abstract 行同 y、间距 23pt，
@@ -773,17 +995,26 @@ export function mergeVisualLines(lines: Line[], bodySize: number): void {
       // 列表编号 "(1)" / "1)" 与同一视觉行的正文必须合并（栏距收紧规则
       // 曾把它们拆开，编号被当成公式、列表文本丢标记）
       const markerRow = group.some((l) => /^\(\d{1,2}\)$/.test(l.text.trim()) || /^\d{1,2}[.)]$/.test(l.text.trim()))
+      // 同一基线上 ≥3 条片段：按"行内字体切换"的间隙（≤1 个字宽）拼接。
+      // 表格的一行常被拆成多个单元格，单元格式数学斜体时整行都成了数学行，
+      // 旧阈值 2.5×正文（≈18pt）会把所有单元格拼成一条长行——随后既不像表格行
+      // （词数超限）又被当成正文，表格在表头处被截断（CVPR 表头 "AUC AP F1 …"）
+      const multiCell = group.length >= 3 && !markerRow && !nameRow
       const maxGap = nameRow
         ? Math.max(30, bodySize * 5)
-        : proseFragment && !markerRow
-          ? Math.max(10, bodySize * 1.2)
-          : Math.max(18, bodySize * 2.5)
+        : multiCell
+          ? 0
+          : proseFragment && !markerRow
+            ? Math.max(10, bodySize * 1.2)
+            : Math.max(18, bodySize * 2.5)
       const runs: Line[][] = []
       let run: Line[] = [group[0]]
       for (let k = 1; k < group.length; k++) {
         const prev = run[run.length - 1]
         const gap = group[k].x0 - prev.x1
-        if (gap > maxGap) {
+        // 多片段组：间隙与相邻两条片段中较小的字号比较
+        const limit = multiCell ? Math.max(5, Math.min(prev.fontSize, group[k].fontSize)) : maxGap
+        if (gap > limit) {
           runs.push(run)
           run = [group[k]]
         } else run.push(group[k])
@@ -833,6 +1064,35 @@ export function mergeVisualLines(lines: Line[], bodySize: number): void {
       }
     }
   }
+}
+
+/** 文本恰为 "References" 但只是表格列标题单元格的块（linesToBlocks 标记） */
+const refCellBlocks = new WeakSet<ReflowBlock>()
+
+/** "References" 是表格的列标题单元格（综述的长表每张都有 "References" 列）而非文献标题。
+ *  邻栏正文行虽然也同 y，但是排满栏宽的长行，不算；邻栏段落的短末行会同 y 且只隔
+ *  一个栏距，但它排在栏基线上，也不算。边栏行号（纯数字行）由调用方剔除 */
+function inTableCellContext(
+  h: { page: number; top: number; left: number; right: number; fs: number },
+  all: Array<{ page: number; top: number; left: number; right: number }>,
+  textWidth: number,
+  atBase: (x: number) => boolean
+): boolean {
+  // 同一视觉行上的短单元格：不在栏基线上的 ≥1 个，或任意位置的 ≥2 个
+  let shortPeers = 0
+  let offBasePeer = false
+  for (const o of all) {
+    if (o === h || o.page !== h.page) continue
+    if (o.right - o.left < textWidth * 0.3) {
+      if (Math.abs(o.top - h.top) <= 3 && (o.left > h.right + 2 || o.right < h.left - 2)) {
+        shortPeers++
+        const gap = o.left > h.right ? o.left - h.right : h.left - o.right
+        if (gap <= 60 && !atBase(o.left)) offBasePeer = true
+      }
+      if (o.top > h.top + 2 && o.top <= h.top + h.fs * 3.2 && Math.abs(o.left - h.left) <= 5) return true
+    }
+  }
+  return offBasePeer || shortPeers >= 2
 }
 
 /** 行流 → 语义块（标题/段落/公式/图片） */
@@ -886,6 +1146,58 @@ export function linesToBlocks(lines: Line[], bodySize: number): ReflowBlock[] {
     let best: number | undefined
     for (const b of bases) if (b <= l.x0 + 1) best = b
     return best ?? bases[0]
+  }
+  // 每页最宽的行（≈栏宽/版心宽，判断"短单元格"用）
+  const pageTextWidth = new Map<number, number>()
+  for (const l of lines)
+    if (!l.skip) pageTextWidth.set(l.page, Math.max(pageTextWidth.get(l.page) ?? 0, l.x1 - l.x0))
+  /** 行是文献标题：文本是 References/Bibliography，且不是表格里的列标题单元格 */
+  const isRefHeadingLine = (l: Line): boolean =>
+    REFERENCES_HEADING_RE.test(l.text.trim()) &&
+    l.text.trim().length <= 20 &&
+    !inTableCellContext(
+      { page: l.page, top: l.yTop, left: l.x0, right: l.x1, fs: l.fontSize },
+      lines
+        .filter((o) => !o.skip && o.page === l.page && !/^\d{1,3}$/.test(o.text.trim()))
+        .map((o) => ({ page: o.page, top: o.yTop, left: o.x0, right: o.x1 })),
+      pageTextWidth.get(l.page) ?? 500,
+      (x) => (flushBases.get(l.page) ?? []).some((b) => Math.abs(x - b) <= 3)
+    )
+
+  /** 每页每栏的右边界与是否两端对齐。两端对齐的栏里，没有顶到右边界的行
+   *  就是段落末行——IEEE/CVPR/arXiv 这类无首行缩进、无段距的版式，
+   *  段落边界只有这一个几何信号 */
+  const colEdge = new Map<string, { right: number; justified: boolean }>()
+  {
+    const byCol = new Map<string, Line[]>()
+    for (const l of lines) {
+      if (l.skip || l.formulaCluster || l.image || l.tableZone) continue
+      if (l.fontSize < bodySize * 0.85 || l.fontSize > bodySize * 1.2 || l.wordCount < 5) continue
+      const b = baseOf(l)
+      if (b === undefined) continue
+      const k = `${l.page}|${b}`
+      const arr = byCol.get(k)
+      if (arr) arr.push(l)
+      else byCol.set(k, [l])
+    }
+    for (const [k, arr] of byCol) {
+      const hist = new Map<number, number>()
+      for (const l of arr) {
+        const x = Math.round(l.x1 / 2) * 2
+        hist.set(x, (hist.get(x) ?? 0) + 1)
+      }
+      const [modeX] = [...hist.entries()].sort((a, b) => b[1] - a[1])[0]
+      const atEdge = arr.filter((l) => Math.abs(l.x1 - modeX) <= 3).length
+      colEdge.set(k, { right: modeX, justified: arr.length >= 4 && atEdge / arr.length >= 0.55 })
+    }
+  }
+  const endsAtParaBreak = (prev: Line, l: Line): boolean => {
+    const bp = baseOf(prev)
+    if (bp === undefined || bp !== baseOf(l)) return false
+    const edge = colEdge.get(`${l.page}|${bp}`)
+    if (!edge?.justified) return false
+    if (prev.wordCount < 3 || edge.right - prev.x1 < bodySize * 0.9) return false
+    return /[.!?]["'”’)\]]*$/.test(prev.text.trim())
   }
 
   const blocks: ReflowBlock[] = []
@@ -955,6 +1267,14 @@ export function linesToBlocks(lines: Line[], bodySize: number): ReflowBlock[] {
         }
         if (bufLines.filter((l) => l.bold).length * 2 > bufLines.length) block.bold = true
       }
+      // 表格的列标题单元格 "References"（不是文献标题）：记下来，markReferences 不以它开启文献区
+      if (
+        bufLines[0] &&
+        REFERENCES_HEADING_RE.test(text) &&
+        text.length <= 20 &&
+        !isRefHeadingLine(bufLines[0])
+      )
+        refCellBlocks.add(block)
       // 块级字体类别：多数行的字体族（用于按原文类型匹配随包字体）
       if (bufLines.length > 0) {
         const tally: Record<string, number> = {}
@@ -1127,8 +1447,13 @@ export function linesToBlocks(lines: Line[], bodySize: number): ReflowBlock[] {
 
     if (l.isRefStart) {
       flush() // REFERENCES 标题强制起新块（防并入前段尾部）
-      inRefZone = true
+      // 表格列标题里的 "References" 单元格不开启文献区
+      if (isRefHeadingLine(l)) inRefZone = true
     }
+    // 文献区在行级结束：附录标题行（"Appendix" / "D.2 …" / 粗体的字母编号标题
+    // "A Experimental Details"）。文献区内不判标题与公式，不在这里结束的话
+    // 参考文献之后的附录标题与公式全部丢失
+    if (inRefZone && isAppendixHeadingLine(l)) inRefZone = false
     // 数字编号参考文献（MDPI/Springer "7. Lee, W.; …"）：每条独立成块；
     // 参考文献不跨页续接（跨页时强制 flush，否则整页条目并进上一页一段）
     if (inRefZone && bufT.length > 0) {
@@ -1138,14 +1463,57 @@ export function linesToBlocks(lines: Line[], bodySize: number): ReflowBlock[] {
     // 引用条目标记行（"[8]" 单独成行）：新条目开始，强制分块——
     // 否则条目连成一片，编号错位插进上一条结尾
     if (bufT.length > 0 && /^\[\s*\d{1,3}\s*\]$/.test(l.text.trim())) flush()
+    // 纯数字条目号单独成行、排在版心左缘之外（Science China："1" + "Chen H, Liu Z…"）：
+    // 新条目开始
+    if (
+      inRefZone &&
+      bufT.length > 0 &&
+      /^\d{1,3}$/.test(l.text.trim()) &&
+      baseOf(l) !== undefined &&
+      l.x0 < baseOf(l)! - 2
+    )
+      flush()
+    // 悬挂缩进的无编号条目（作者-年份式："Smith J, … 2020. Title."）：续行缩进、
+    // 下一条回到外伸的行首——回到行首即新条目
+    {
+      const prevL = lines[i - 1]
+      if (inRefZone && bufT.length > 0 && prevL && !prevL.skip && l.page === bufPage && l.x0 < prevL.x0 - 2)
+        flush()
+    }
 
     if (l.tableZone) {
       flush()
+      let capText = l.text.replace(/\s+/g, ' ').trim()
+      let capHtml = l.rich ?? l.html
+      // 表题折成多行（或表题附注紧随其后）：detectTableZones 标记的续行并入表题，
+      // 断词连字符按正文同一规则处理（"accu-" + "racy" → "accuracy"）
+      for (const n of lines.filter((c) => c.capCont === l && !c.skip).sort((a, b) => a.yTop - b.yTop)) {
+        const b = n.text.trim()
+        const prevWord = /([A-Za-z]{2,})[-\u2010]\s*$/.exec(capText)?.[1].toLowerCase()
+        const nextWord = /^([A-Za-z]{2,})/.exec(b)?.[1].toLowerCase()
+        const joined = prevWord && nextWord ? prevWord + nextWord : ''
+        const keepHyphen =
+          /^[a-z]/.test(b) &&
+          !!prevWord &&
+          prevWord.length >= 4 &&
+          !HYPHEN_PREFIX.has(prevWord) &&
+          !(joined && (wordCounts.get(joined) ?? 0) > 0)
+        if (/[-\u2010]\s*$/.test(capText) && /^[a-z]/.test(b)) {
+          capText = `${capText.replace(/\s+$/, '').replace(/[-\u2010]$/, keepHyphen ? '-' : '')}${b}`
+          capHtml = `${capHtml.replace(/\s+$/, '').replace(/[-\u2010](?=(?:<\/(?:b|i|u|em|strong|span)>)*$)/, keepHyphen ? '-' : '')}${(n.rich ?? n.html).replace(/^\s+/, '')}`
+        } else {
+          capText = `${capText} ${b}`
+          capHtml = `${capHtml} ${n.rich ?? n.html}`
+        }
+        n.skip = true
+      }
       blocks.push({
         kind: 'table',
         role: l.tableAlgo ? 'algorithm' : undefined,
         page: l.page,
-        text: l.text.replace(/\s+/g, ' ').trim(),
+        text: capText,
+        html: capHtml,
+        captionBelow: l.tableCapBelow || undefined,
         rect: l.tableZone,
         textLines: l.zoneText,
         top: l.yTop
@@ -1166,16 +1534,17 @@ export function linesToBlocks(lines: Line[], bodySize: number): ReflowBlock[] {
     // 典型误判："optimal policy θopt = arg max" 曾被当作大标题；
     // "and action, respectively, and s′ and a′ denote…" 曾被当成 H1
     const looksMathy =
-      /[=⊕∘∇×÷±≤≥≠≈∈∑∏√←→]/.test(l.text) ||
-      /[\u0370-\u03FF]/.test(l.text) ||
+      /[=<>⊕∘∇×÷±≤≥≠≈∈∑∏√←→]/.test(l.text) ||
+      /[\u0370-\u03FF\u2300-\u23FF]/.test(l.text) ||
       /[\u2032-\u2037]/.test(l.text) ||
-      l.eqNumbered
+      l.eqNumbered ||
+      l.charMathRatio >= 0.08
     const headingEligible =
       !isFormulaLine(l) &&
       !l.eqCollect &&
       !looksMathy &&
-      // 参考文献区内不判标题（作者缩写与章节编号模式撞车）
-      !inRefZone &&
+      // 图注/表注是段落（CVPR 图注的 "Figure 1: …" 前半行是粗体，曾被判成标题）
+      !isCaptionText(l.text) &&
       // 续行小写开头不是标题（真实标题以大写/数字/CJK 开头）
       !/^[a-z]/.test(l.text.trim()) &&
       // "Correspondence:" 是首页元信息标签，不是章节标题
@@ -1188,15 +1557,67 @@ export function linesToBlocks(lines: Line[], bodySize: number): ReflowBlock[] {
     if (absClose) inAbsBand = false
     const headingShapeOk =
       headingText.length <= 110 && !/[.,;]$/.test(headingText) && !/[-‐–—]$/.test(headingText)
-    const heading =
+    // 没有任何字母/CJK 的行不是标题：公式碎片 "F(j)"、"CoT 1" 的 bbox 被
+    // 括号/上下标撑高，仅凭字号会被判成大标题
+    const hasLetters = /[A-Za-z]{2,}|[\u4e00-\u9fff]/.test(l.text)
+    // 仅凭粗体判标题时的位置关：① 同基线上没有别的文字行（表格一行有多个单元格、
+    // 图例标签并排）；② 下方 4 行高内有正文行接续（左边界落在栏基线上，或相对标题居中）
+    // —— 图内标签下面是空白或另一条错位的标签
+    const boldHeadingPlacedOk = (x: Line): boolean => {
+      // 同基线的"别的文字"限定在 80pt 内（同一行的表格单元格、图例标签）；
+      // 双栏页另一栏同 y 的标题/正文离得远，不算
+      const peers = lines.filter(
+        (o) =>
+          o !== x &&
+          !o.skip &&
+          o.page === x.page &&
+          Math.abs(o.yTop - x.yTop) <= 3 &&
+          (o.x0 > x.x1 + 2 ? o.x0 - x.x1 <= 80 : o.x1 < x.x0 - 2 && x.x0 - o.x1 <= 80)
+      )
+      if (peers.length > 0) return false
+      const bases = flushBases.get(x.page) ?? []
+      const cx = (x.x0 + x.x1) / 2
+      return lines.some(
+        (o) =>
+          o !== x &&
+          !o.skip &&
+          o.page === x.page &&
+          o.yTop > x.yTop + 1 &&
+          o.yTop <= x.yTop + x.fontSize * 4 &&
+          (bases.some((b) => Math.abs(o.x0 - b) <= 3) || Math.abs((o.x0 + o.x1) / 2 - cx) <= Math.max(30, (x.x1 - x.x0) * 0.5))
+      )
+    }
+    // 文献标题按文本认定，不依赖粗体检测：Science China 的 "References" 字体没有
+    // 粗体标志位，曾与第一条条目并成一段，文献区起点丢失。
+    // 表格列标题里的 "References" 单元格（综述长表的 "References" 列）不是文献标题
+    const isRefsHeading = isRefHeadingLine(l)
+    // 文献区内遇到标题样式的行 = 文献区结束（章节标题 "1 Introduction"、粗体短行、
+    // 大字号）。行级文献区标志只管"不判标题/公式"，此前只在附录标题处解除；论文集里
+    // 下一章的章节标题因此全部落成正文。作者缩写 "A. Kumar" 与章节编号 "A. Section"
+    // 同形：标题不含逗号/分号
+    const headingShape =
+      isSectionHeadingLine(l) ||
+      // 粗体只对短行生效：作者行/摘要首行/关键词行也是粗体，
+      // 旧规则把 MDPI 首页切成多个 h3。只凭粗体判标题还要过位置关：
+      // 表头/表体加粗单元格、图例标签也是粗体短行
+      (!!l.bold && headingText.length <= 60 && hasLetters && boldHeadingPlacedOk(l)) ||
+      (isHeadingSize(l.fontSize) && hasLetters)
+    if (
+      inRefZone &&
+      !isRefsHeading &&
       headingEligible &&
       headingShapeOk &&
       !forceParaByBand &&
-      (isHeadingSize(l.fontSize) ||
-        isSectionHeadingLine(l) ||
-        // 粗体只对短行生效：作者行/摘要首行/关键词行也是粗体，
-        // 旧规则把 MDPI 首页切成多个 h3
-        (!!l.bold && headingText.length <= 60))
+      headingShape &&
+      !/[,;]/.test(headingText) &&
+      l.wordCount <= 12
+    ) {
+      inRefZone = false
+      flush()
+    }
+    const heading =
+      isRefsHeading ||
+      (!inRefZone && headingEligible && headingShapeOk && !forceParaByBand && headingShape)
     // 文献区内不判公式：doi/卷期行被当公式裁图只产出垃圾。
     // 句子片段（"t −1."）同理：含 − 号会让数学占比爆掉
     const kindText = l.text.trim()
@@ -1308,6 +1729,8 @@ export function linesToBlocks(lines: Line[], bodySize: number): ReflowBlock[] {
         (/^\d{1,2}[A-Z][a-z]/.test(tNow) && !/^\d{1,2}[A-Z][a-z]/.test(prevBuf.trim())) )
     let brk =
       bufT.length === 0 ||
+      // 行首粗体小标题（"Datasets. We use …"）一定是新段落的开始
+      (kind === 'paragraph' && !!l.leadBold && bufKind === 'paragraph') ||
       // 页边界必须断块：页尾与下一页页首行 y 坐标不可比，跨页合并会把
       // 页尾的图内标签（或页首页眉）吸进段落。真正的跨页续段交给
       // mergePageBoundaryParagraphs 统一处理。
@@ -1316,8 +1739,10 @@ export function linesToBlocks(lines: Line[], bodySize: number): ReflowBlock[] {
       isListItem ||
       isCaptionLine ||
       frontMatterBreak ||
-      isFooterLine(l.text) ||
-      (bufT.length > 0 && isFooterLine(bufT[bufT.length - 1]))
+      // 参考文献条目里的 DOI/邮箱是条目本身，不是页脚行（曾把每条带 DOI 的条目
+      // 从 DOI 行切开）
+      (isFooterLine(l.text) && !inRefZone) ||
+      (bufT.length > 0 && isFooterLine(bufT[bufT.length - 1]) && !inRefZone)
     // 公式块内的垂直断点：阅读序会把不同公式的碎片排到一起（orderLines
     // 的栏桶），其间可能隔着整段正文。相邻公式行 y 跨度超过 1.6 行高就
     // 必须切块——否则 rect 横跨两式之间的正文（实测公式 (11) 裁图里
@@ -1343,9 +1768,13 @@ export function linesToBlocks(lines: Line[], bodySize: number): ReflowBlock[] {
       const prev = lines[i - 1]
       const vGap = l.yTop - prev.yTop - prev.fontSize
       if (vGap > paraGap) brk = true // 段间距（自适应阈值）
-      // 字号跳变（Elsevier 作者 17pt → 单位 13pt）是不同语义块；
-      // 不能并成一段，否则作者块吞掉单位、首页角色判定连锁出错
-      if (Math.abs(l.fontSize - prev.fontSize) > Math.max(2, prev.fontSize * 0.22)) brk = true
+      // 字号跳变是不同语义块；不能并成一段，否则作者块吞掉单位、首页角色
+      // 判定连锁出错。两种情形：①大跳变（作者 17pt → 单位 13pt）；
+      // ②跨越"正文字号"这一侧——7pt 图注接 9pt 正文必须断开，而同为正文的
+      // 行之间 bbox 会因括号/上下标抖动 1–2pt，不能断
+      const fsJump = Math.abs(l.fontSize - prev.fontSize)
+      const sideFlip = l.fontSize >= bodySize * 0.9 !== prev.fontSize >= bodySize * 0.9
+      if (fsJump >= Math.max(3, prev.fontSize * 0.25) || (sideFlip && fsJump >= 1.5)) brk = true
       // 首行缩进（1~4.5em 内的右移）；更大的 x0 跳变是换栏，不构成分段。
       // 豁免引用标记 "[n]"↔条目文本的 x 跳变（标记 x0=48 文本 x0=67），
       // 否则标记被劈成独立块再粘到上一条结尾（"[8]" 插句中的根因）
@@ -1362,16 +1791,41 @@ export function linesToBlocks(lines: Line[], bodySize: number): ReflowBlock[] {
       const bCur = baseOf(l)
       const bPrev = baseOf(prev)
       if (bCur !== undefined && bPrev !== undefined && bCur !== bPrev) {
-        const continues = /[-‐–]$/.test(prev.text.trim()) || (!/[.!?;:]$/.test(prev.text.trim()) && /^[a-z(]/.test(l.text.trim()))
+        const prevT = prev.text.trim()
+        const curT = l.text.trim()
+        // 文献区：条目常跨栏续排（上一条在左栏底、续行在右栏顶，ICML/ACL 版式），
+        // 上行没有句末标点即续接；按通用的"大写开头 = 新段"会把一条拆成两块
+        const continues = inRefZone
+          ? !(/[.!?]["'”’)\]]*$/.test(prevT) && !/^[a-z(]/.test(curT))
+          : /[-‐–]$/.test(prevT) || (!/[.!?;:]$/.test(prevT) && /^[a-z(]/.test(curT))
         if (!continues) brk = true
       }
       if (!cit && !brk) {
-        // ① 相对本栏基线的首行缩进（>=2.5pt 即段首；实测 10pt 缩进）
+        // ① 相对本栏基线的首行缩进（>=2.5pt 即段首；实测 10pt 缩进）。
+        // 列表项用悬挂缩进：续行与首行都右移 marker 宽度，不能当段首缩进。
+        // 上一行左边界相同 → 是整体缩排的块（文献条目/引文块：小字号行不参与
+        // 栏基线统计，基线落在外侧）的续行，不是段首缩进。
+        // 上一行顶到栏右缘且停在句中（无句末标点）→ 当前行是悬挂缩进条目的续行
+        // （ICML 文献：条目首行在基线上、续行缩进 11pt）
         const b = baseOf(l)
         const bp = baseOf(prev)
         const sameBase = b !== undefined && bp === b
-        // 列表项用悬挂缩进：续行与首行都右移 marker 宽度，不能当段首缩进
-        if (b !== undefined && sameBase && l.x0 - b >= 2.5 && !bufIsList) brk = true
+        const edge = colEdge.get(`${l.page}|${bp}`)
+        // 文献区内条目首行排满整行时一律续接：首行以冒号/逗号收尾很常见
+        // （"…fault diagnosis in industrial scenarios:" + "theories, applications…"）
+        const hangsOver =
+          !!edge &&
+          edge.right - prev.x1 < bodySize * 0.9 &&
+          (inRefZone || !/[.!?:;]["'”’)\]]*$/.test(prev.text.trim()))
+        if (
+          b !== undefined &&
+          sameBase &&
+          l.x0 - b >= 2.5 &&
+          !bufIsList &&
+          Math.abs(l.x0 - prev.x0) > 1.5 &&
+          !hangsOver
+        )
+          brk = true
         else {
           // ② 旧启发式兜底（无基线数据时）
           const dx = l.x0 - prev.x0
@@ -1379,12 +1833,50 @@ export function linesToBlocks(lines: Line[], bodySize: number): ReflowBlock[] {
         }
       }
     }
+    // 段末行：上一行没顶到栏的右边界且以句末标点结尾（两端对齐的栏）
+    if (
+      !brk &&
+      kind === 'paragraph' &&
+      bufKind === 'paragraph' &&
+      bufLines.length > 0 &&
+      endsAtParaBreak(bufLines[bufLines.length - 1], l)
+    ) {
+      brk = true
+    }
 
-
-
-
-    if ((globalThis as { __plL?: boolean }).__plL && l.page === 3 && /^(A comparison|improved by|raw noisy signals|classification by)/.test(l.text.trim()))
-      console.log('[l]', JSON.stringify(l.text.slice(0,22)), 'brk', brk, 'list', bufIsList, 'x0', l.x0, 'prevx0', lines[i-1]?.x0, 'fs', l.fontSize, lines[i-1]?.fontSize, 'gap', l.yTop-(lines[i-1]?.yTop||0)-(lines[i-1]?.fontSize||0), 'last', JSON.stringify((bufT[bufT.length-1]||'').slice(-16)))
+    // 调试：globalThis.__plLine = 文本片段 时，打印命中行的分段判定依据
+    const dbgLine = (globalThis as { __plLine?: string }).__plLine
+    if (dbgLine && l.text.includes(dbgLine))
+      console.log(
+        '[line]',
+        JSON.stringify(l.text.slice(0, 30)),
+        'page',
+        l.page,
+        'brk',
+        brk,
+        'kind',
+        kind,
+        'list',
+        bufIsList,
+        'x0',
+        l.x0,
+        'prevx0',
+        lines[i - 1]?.x0,
+        'fs',
+        l.fontSize,
+        'body',
+        bodySize,
+        'base',
+        baseOf(l),
+        'edge',
+        JSON.stringify(colEdge.get(`${l.page}|${baseOf(l)}`)),
+        'vGap',
+        l.yTop - (lines[i - 1]?.yTop || 0) - (lines[i - 1]?.fontSize || 0),
+        'paraGap',
+        paraGap,
+        'last',
+        JSON.stringify((bufT[bufT.length - 1] || '').slice(-16))
+      )
 
     if (brk && (bufT.length > 0 || bufImages.length > 0)) flush()
     if (bufT.length === 0) {
@@ -1393,11 +1885,13 @@ export function linesToBlocks(lines: Line[], bodySize: number): ReflowBlock[] {
       // 列表项前缀与长度无关（"1) Sensor SCRM: …" 可能很长，但不是短列表项）
       bufIsList = kind === 'paragraph' && LIST_ITEM_RE.test(l.text.trim())
       bufLevel = heading
-        ? isSectionHeadingLine(l)
-          ? /^[IVXLC]/.test(l.text.trim())
-            ? 2
-            : 3
-          : levelFor(l.fontSize, bodySize)
+        ? isRefsHeading
+          ? 2
+          : isSectionHeadingLine(l)
+            ? /^[IVXLC]/.test(l.text.trim())
+              ? 2
+              : 3
+            : levelFor(l.fontSize, bodySize)
         : 0
       bufLines = []
     }
@@ -1434,7 +1928,10 @@ export function linesToBlocks(lines: Line[], bodySize: number): ReflowBlock[] {
         Math.abs(b.left - prev.left) <= bodySize * 3) &&
       !/^\d+\)/.test(b.text) &&
       // REFERENCES 标题块（1 词）不能并回前段——参考文献区的起点标记
-      !REFERENCES_HEADING_RE.test(b.text.trim())
+      !REFERENCES_HEADING_RE.test(b.text.trim()) &&
+      // 整块粗体的短块是独立小标题（ICML 附录标题 "A Experimental Details" 在文献区内
+      // 不判标题而落成 3 词段落；此时尚未打 ref-entry 角色），不能并进上一段尾巴
+      !(b.bold && words <= 8)
     ) {
       prev.text = `${prev.text} ${b.text}`.replace(/\s+/g, ' ')
       prev.html = `${prev.html ?? prev.text} ${b.html ?? b.text}`
@@ -1637,6 +2134,7 @@ export async function cropPageImages(
       yTop: viewportH - r.y1,
       x0: r.x0,
       x1: r.x1,
+      imgRect: { x0: r.x0, y0: viewportH - r.y1, x1: r.x1, y1: viewportH - r.y0 },
       fontSize: 0,
       text: '',
       html: '',
@@ -2647,6 +3145,8 @@ export interface RichLine {
   x: number
   plain: string
   inner: string
+  /** 真实字号：行内最大 span 的 font-size，解析不到时取 line-height */
+  size?: number
 }
 
 function sanitizeInline(html: string): string {
@@ -2670,22 +3170,109 @@ export function parseRichLines(html: string): RichLine[] {
   while ((m = re.exec(html))) {
     const inner = sanitizeInline(m[3])
     if (!inner) continue
+    // 字号：按字符数加权的众数 span font-size（行首的项目符号、行内数学符号
+    // 常来自另一种字号的字体，取最大值会把列表项/带行内公式的行判成大字号标题）；
+    // span 之外的字符记在 line-height 名下
+    const plainOf = (s: string): string => s.replace(/<[^>]+>/g, '')
+    const lh = Number(/line-height:\s*([\d.]+)pt/.exec(m[0])?.[1] ?? 0)
+    const tally = new Map<number, number>()
+    let spanChars = 0
+    for (const s of m[3].matchAll(/<span[^>]*font-size:\s*([\d.]+)pt[^>]*>([\s\S]*?)<\/span>/g)) {
+      const n = plainOf(s[2]).length
+      if (!(Number(s[1]) > 0) || !n) continue
+      spanChars += n
+      tally.set(Number(s[1]), (tally.get(Number(s[1])) ?? 0) + n)
+    }
+    const rest = plainOf(m[3]).length - spanChars
+    if (rest > 0 && lh > 0) tally.set(lh, (tally.get(lh) ?? 0) + rest)
+    let size = 0
+    let best = 0
+    for (const [k, n] of tally)
+      if (n > best) {
+        best = n
+        size = k
+      }
+    if (!(size > 0)) size = lh
     out.push({
       y: Number(m[1]),
       x: Number(m[2]),
+      size: size > 0 ? size : undefined,
+      // 与 JSON 行按文本前缀对齐：数学斜体、项目符号等非 ASCII 字符 MuPDF 输出成
+      // 数字实体（&#x1d465;），不解码则带行内公式的行、以 "•" 开头的行全部对不上
       plain: m[3]
         .replace(/<[^>]+>/g, '')
-        .replace(/&amp;/g, '&')
+        .replace(/&#x([0-9a-f]+);/gi, (_e, h: string) => {
+          try {
+            return String.fromCodePoint(parseInt(h, 16))
+          } catch {
+            return ''
+          }
+        })
+        .replace(/&#(\d+);/g, (_e, d: string) => {
+          try {
+            return String.fromCodePoint(Number(d))
+          } catch {
+            return ''
+          }
+        })
         .replace(/&lt;/g, '<')
         .replace(/&gt;/g, '>')
         .replace(/&quot;/g, '"')
         .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, '&')
         .replace(/\s+/g, ' ')
         .trim(),
       inner
     })
   }
   return out
+}
+
+/** 投稿模板的装订线行号：版心一侧每行正文配一个小字号整数（"36""37"…）。
+ *  它们与正文行一一对应，按行数取众数时会当成"正文字号"（实测把 9pt 正文
+ *  判成 4pt），随后缩进分段、标题判定、栏基线全部失效。按「纯数字 + 位于
+ *  正文版心之外 + 成连续整数」整组剔除。 */
+function dropMarginLineNumbers(lines: Line[]): void {
+  const isNum = (l: Line): boolean => /^\d{1,4}$/.test(l.text.trim()) && l.x1 - l.x0 < 30
+  const nums = lines.filter(isNum)
+  if (nums.length < 4) return
+  const text = lines.filter((l) => !isNum(l) && l.wordCount >= 5)
+  if (text.length < 4) return
+  // 版心左右边界：正文行 x0 的众数与最大 x1
+  const hist = new Map<number, number>()
+  for (const l of text) {
+    const x = Math.round(l.x0 / 4) * 4
+    hist.set(x, (hist.get(x) ?? 0) + 1)
+  }
+  const left = [...hist.entries()].sort((a, b) => b[1] - a[1])[0][0]
+  const right = Math.max(...text.map((l) => l.x1))
+  const margin = nums.filter((l) => l.x0 > right + 4 || l.x1 < left - 4)
+  if (margin.length < 4) return
+  const vals = margin.map((l) => Number(l.text.trim())).sort((a, b) => a - b)
+  let consec = 0
+  for (let i = 1; i < vals.length; i++) if (vals[i] === vals[i - 1] + 1) consec++
+  if (consec < margin.length * 0.5) return
+  // 装订线行号与正文行一一对应（几乎每条正文行旁都有一个）；参考文献的条目号
+  // （"1 Chen H, Liu Z…"，号码在版心左缘之外）只对应每条条目的首行（约占三成），
+  // 不能一起删——Science China 的文献编号曾被整组删掉。
+  // 行顶按字体升部算，字号不同（行号 5pt / 正文 10pt）时同一基线的行顶差 4pt，
+  // 按估算基线（行顶 + 0.8 字号）比较
+  const baseY = (l: Line): number => l.yTop + l.fontSize * 0.8
+  const covered = text.filter((t) => margin.some((n) => n.page === t.page && Math.abs(baseY(n) - baseY(t)) <= 3))
+  if (covered.length < text.length * 0.6) return
+  for (const l of margin) l.skip = true
+}
+
+/** 调试：globalThis.__plTrace = 页码 时，打印该页在各后处理阶段之后的块，
+ *  用来定位是哪一步把结构改坏（不设则零开销）。 */
+function traceStage(stage: string, blocks: ReflowBlock[]): void {
+  const pg = (globalThis as { __plTrace?: number }).__plTrace
+  if (!pg) return
+  const rows = blocks.filter((b) => b.page === pg && b.kind !== 'formula')
+  console.log(`
+[trace:${stage}] p${pg} ${rows.length} 块`)
+  for (const b of rows)
+    console.log(`   ${b.kind}${b.role ? '/' + b.role : ''} top=${b.top?.toFixed?.(0)} [${b.text.length}] ${b.text.slice(0, 70)}`)
 }
 
 export async function extractReflowBlocksMupdf(pages: MupdfPageLike[]): Promise<ReflowBlock[]> {
@@ -2754,6 +3341,8 @@ export async function extractReflowBlocksMupdf(pages: MupdfPageLike[]): Promise<
     )
     const skipTiny = tinyBlocks.length > 0 ? new Set(tinyBlocks) : null
     const lines: Line[] = []
+    // 每条行的字号来源（与 lines 同下标）：对上的富文本字号 / JSON 字体字号
+    const rawGeo: Array<{ rich?: number; json: number }> = []
     for (const block of stext.blocks) {
       if (skipTiny?.has(block)) continue
       for (const l of block.lines ?? []) {
@@ -2770,11 +3359,15 @@ export async function extractReflowBlocksMupdf(pages: MupdfPageLike[]): Promise<
         // 字体类别：MuPDF 的 family 字段常一律返回 serif，需结合字体名判断
         // （如 Formata/Arial = 无衬线，Times/Georgia = 衬线，Courier/Code = 等宽）
         const fmeta = (l.font ?? {}) as { family?: string; name?: string; size?: number; weight?: string }
-        // 字号仍用 bbox 高度（MuPDF 的 font.size 是未乘文本矩阵的原始值，
-        // 部分 PDF 会差 30%+）；粗细用 font.weight 辅助标题判定
-        const realSize = bb.h
-        const bold = /bold|black|heavy|semibold|demi/i.test(String(fmeta.weight ?? '')) || /bold|black|heavy/i.test(String(fmeta.name ?? ''))
-        const fam = `${fmeta.family ?? ''} ${fmeta.name ?? ''}`.toLowerCase()
+        // JSON 里 l.font 是"字体对象数组"（[{name, family, weight, style, size}]）：
+        // 按单个对象取 weight/name/size 永远取不到——粗体只能靠富文本 <b>，
+        // 没有富文本的行（PDF 无字体标志位）标题判定全部失效
+        const fontList: Array<{ name?: string; family?: string; weight?: string; size?: number }> =
+          Array.isArray(l.font) ? l.font : l.font ? [fmeta] : []
+        const bold = fontList.some((f) =>
+          /bold|black|heavy|semibold|demi/i.test(`${f.name ?? ''} ${f.weight ?? ''}`)
+        )
+        const fam = fontList.map((f) => `${f.family ?? ''} ${f.name ?? ''}`).join(' ').toLowerCase()
         const fontKind: 'serif' | 'sans' | 'mono' =
           /mono|courier|consol|code|cica|typewriter/.test(fam)
             ? 'mono'
@@ -2791,18 +3384,38 @@ export async function extractReflowBlocksMupdf(pages: MupdfPageLike[]): Promise<
               r.plain.slice(0, 20) === text.slice(0, 20)
           )
           .sort((a, b) => Math.abs(a.y - bb.y) - Math.abs(b.y - bb.y))
-        const rich =
-          richCand[0] && Math.abs(richCand[0].y - bb.y) <= 6 ? richCand[0].inner : undefined
+        const richLine =
+          richCand[0] && Math.abs(richCand[0].y - bb.y) <= 6 ? richCand[0] : undefined
+        const rich = richLine?.inner
+        // 行顶与字号以富文本行为准。JSON 的行 bbox 只包住实际字形、与字号没有稳定比例：
+        // LinLibertine 10pt 正文全小写行高 4pt、带大写的行高 9pt；Elsevier 的 Gulliver
+        // 8pt 正文高 13pt。按 bbox 高当字号，正文字号众数算成 4pt（Mamba）、相邻两行
+        // 字号跳变 5pt，段落被逐行拆开。asHTML 的 top 按字体升部算行顶、span 的
+        // font-size 是真实字号，同一字体的行一致。没有对上富文本的行先按 bbox 高，
+        // 整页提取完后按本页的"富文本字号 / JSON 字号"比例换算（见循环之后）
+        const richGeo = richLine && richLine.size && richLine.size > 0 ? richLine : undefined
+        const realSize = richGeo ? richGeo.size! : bb.h
+        const lineTop = richGeo ? richGeo.y : bb.y
+        rawGeo.push({ rich: richGeo?.size, json: fontList.find((f) => (f.size ?? 0) > 0)?.size ?? 0 })
+        // 行是否整行粗体。MuPDF 的行级 font 只给首个 span 的字体，
+        // "Evaluation Metrics. We evaluate…"（粗体小标题 + 正文）会被整行判粗，
+        // 随后被当成标题并吞掉后面几段。富文本里有 <b> 时，以 <b> 之外
+        // 是否还有文字为准
+        const richBold = rich !== undefined && /<b>[\s\S]*?<\/b>/.test(rich)
+        const fullBold = richBold
+          ? rich.replace(/<b>[\s\S]*?<\/b>/g, '').replace(/<[^>]+>/g, '').trim().length === 0
+          : bold
         lines.push({
           page: p + 1,
-          yTop: bb.y,
+          yTop: lineTop,
           x0: bb.x,
           x1: bb.x + bb.w,
           fontSize: realSize,
           text,
           rich,
           fontKind,
-          bold,
+          bold: fullBold,
+          leadBold: richBold && !fullBold && /^\s*<b>/.test(rich ?? ''),
           html: text.replace(/[&<>"]/g, (c: string) => (({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' } as Record<string, string>)[c])),
           mathRatio: 0,
           charMathRatio: chars.length ? mathChars / chars.length : 0,
@@ -2813,25 +3426,44 @@ export async function extractReflowBlocksMupdf(pages: MupdfPageLike[]): Promise<
         })
       }
     }
+    // 没对上富文本的行（富文本与 JSON 的行切分不一致、PDF 无文本层字体信息）：
+    // bbox 高与富文本字号不在一个尺度上（Elsevier 正文 bbox 13pt / 字号 8pt），
+    // 直接用会把普通正文行判成大字号标题。JSON 的 font.size 是取整后的真实字号
+    // （9.9pt → 9，10.0pt → 10），按本页"富文本字号 / JSON 字号"的中位比例还原
+    {
+      const ratios = rawGeo
+        .filter((r) => r.rich !== undefined && r.json > 0)
+        .map((r) => r.rich! / r.json)
+        .sort((a, b) => a - b)
+      const ratio = ratios.length >= 5 ? ratios[Math.floor(ratios.length / 2)] : 0
+      if (ratio > 0)
+        for (let i = 0; i < lines.length; i++) {
+          const r = rawGeo[i]
+          if (r.rich === undefined && r.json > 0) lines[i].fontSize = r.json * ratio
+        }
+    }
+    dropMarginLineNumbers(lines)
     const bounds = pages[p].getBounds()
     perPage.push({ lines, height: bounds[3] - bounds[1], width: bounds[2] - bounds[0] })
   }
 
   const kept = dropRunningHeads(perPage)
   const bodyLines = perPage.flatMap((p) => p.lines).filter((l) => !l.image)
-  // 正文字号：取出现次数最多的字号（0.5pt 量化）。中位数会被大量
-  // 小字号脚注拉低（Elsevier 11pt 正文 + 7pt 脚注 → 中位数落到 9），
-  // 使标题 fontScale 虚高、渲染成超大字号
+  // 正文字号：取字符数最多的字号（0.5pt 量化）。中位数会被大量小字号脚注
+  // 拉低（Elsevier 11pt 正文 + 7pt 脚注 → 中位数落到 9），使标题 fontScale
+  // 虚高、渲染成超大字号；按行数取众数则会被"一行一个"的小字行拉偏
+  // （图表刻度、脚注标记），按字符数加权最稳
   const bodySize = ((): number => {
     const hist = new Map<number, number>()
     for (const l of bodyLines) {
       if (l.fontSize <= 0) continue
       const k = Math.round(l.fontSize * 2) / 2
-      hist.set(k, (hist.get(k) ?? 0) + 1)
+      hist.set(k, (hist.get(k) ?? 0) + l.text.length)
     }
     if (hist.size === 0) return 10
+    const total = [...hist.values()].reduce((x, y) => x + y, 0)
     const top = [...hist.entries()].sort((a, b) => b[1] - a[1])[0]
-    if (top[1] >= Math.max(5, bodyLines.length * 0.12)) return top[0]
+    if (top[1] >= Math.max(200, total * 0.12)) return top[0]
     // 没有明显众数 → 回退中位数（前半分位）
     return (
       median(
@@ -2845,6 +3477,16 @@ export async function extractReflowBlocksMupdf(pages: MupdfPageLike[]): Promise<
 
   const ordered: Line[] = []
   perPage.forEach((p, i) => ordered.push(...orderLines(kept[i], p.width, p.height)))
+  // 调试：globalThis.__plOrderPage = 页码 时打印该页的阅读序（不设则零开销）
+  {
+    const pg = (globalThis as { __plOrderPage?: number }).__plOrderPage
+    if (pg && pg >= 1 && pg <= ordered.length) {
+      let n = 0
+      for (const l of ordered)
+        if (l.page === pg && !l.skip && ++n)
+          console.log(`[order] #${n} y=${l.yTop.toFixed(0)} x=${l.x0.toFixed(0)}..${l.x1.toFixed(0)} | ${l.text.slice(0, 60)}`)
+    }
+  }
   reorderReferenceHeading(ordered)
   // 视觉整行合并必须早于表格检测与公式聚类（见 mergeVisualLines 注释）
   mergeVisualLines(ordered, bodySize)
@@ -2855,23 +3497,43 @@ export async function extractReflowBlocksMupdf(pages: MupdfPageLike[]): Promise<
   // 公式走几何聚类（不走文本缓冲区）；表格/算法/正文路径不变
   clusterFormulas(ordered, bodySize)
   const blocks = linesToBlocks(ordered, bodySize)
+  traceStage('linesToBlocks', blocks)
   mergeFormulaLines(blocks, bodySize)
+  traceStage('mergeFormulaLines', blocks)
   mergeFormulaClusters(blocks, bodySize)
+  traceStage('mergeFormulaClusters', blocks)
   demoteProseFormulas(blocks)
+  traceStage('demoteProseFormulas', blocks)
   mergeOrphanFragments(blocks)
+  traceStage('mergeOrphanFragments', blocks)
   structureFirstPage(blocks)
+  traceStage('structureFirstPage', blocks)
   fixFirstPageLayout(blocks)
+  traceStage('fixFirstPageLayout', blocks)
+  absorbFormulaContinuation(blocks, bodySize)
+  traceStage('absorbFormulaContinuation', blocks)
   demoteFootnotes(blocks, bodySize)
+  traceStage('demoteFootnotes', blocks)
   mergeFormulaDebris(blocks, bodySize)
+  traceStage('mergeFormulaDebris', blocks)
   absorbFormulaFragments(blocks, bodySize)
+  traceStage('absorbFormulaFragments', blocks)
   markFormulaContinuation(blocks)
+  traceStage('markFormulaContinuation', blocks)
   markCaptions(blocks)
+  traceStage('markCaptions', blocks)
   dropFigureAxisLabels(blocks, bodySize)
+  traceStage('dropFigureAxisLabels', blocks)
   mergeHeadingContinuation(blocks)
+  traceStage('mergeHeadingContinuation', blocks)
   splitHeadingBody(blocks)
+  traceStage('splitHeadingBody', blocks)
   markReferences(blocks)
+  traceStage('markReferences', blocks)
   mergeParagraphsAroundMeta(blocks)
+  traceStage('mergeParagraphsAroundMeta', blocks)
   mergePageBoundaryParagraphs(blocks)
+  traceStage('mergePageBoundaryParagraphs', blocks)
   // 丢弃落在表格/算法裁图矩形内的短段落：表注的多行标题（"EMUs."）会被
   // 单独留成段落，而裁图已把它包含进像素 → 页面出现重复文字
   dropTextInsideAtomicCrops(blocks)
@@ -3392,6 +4054,8 @@ function demoteFootnotes(blocks: ReflowBlock[], bodySize: number): void {
       !b.role &&
       a.page === b.page &&
       !/[.!?;:）)"']$/.test(a.text.trim()) &&
+      // 公式续行（"+ I[format(ŷ)] − …"）不属于后面的 "where …" 段
+      !isFormulaContinuationText(a.text) &&
       // REFERENCES 标题是全大写，会被 all-caps 续行分支误并入前段尾部
       !REFERENCES_HEADING_RE.test(b.text.trim()) &&
       (/^[a-z(]/.test(b.text.trim()) ||
@@ -3518,19 +4182,32 @@ function collectZoneText(
 }
 
 export function detectTableZones(lines: Line[], bodySize: number): void {
+  /** 整行几乎都是数字（"98.7 65.2 67.8 … 99.3 72.3"）：密排数据表里相邻单元格
+   *  间隙小、被拼成一条长行，按词数上限会被拒收 → 表格从该行起整段丢失 */
+  const numericRow = (l: Line): boolean => {
+    const toks = l.text.trim().split(/\s+/)
+    if (toks.length < 3) return false
+    let n = 0
+    for (const w of toks) if (/^\d[\d.,]*%?$/.test(w)) n++
+    return n >= toks.length * 0.7
+  }
   const isTableRow = (l: Line): boolean => {
     const t = l.text.replace(/\s/g, '')
     // 长句不是表格行（MuPDF 路径 fragCount=词数，旧判据 fragCount>=3 会把
     // 普通正文全部误收 → 表格裁图吞掉大段正文/整页）
-    if (l.wordCount > 12) return false
-    if (l.text.length > 100) return false
+    if (l.wordCount > 12 && !numericRow(l)) return false
+    if (l.text.length > 100 && !numericRow(l)) return false
     if (t.length <= 8) return true // 短单元格
+    // 一两个词的表头单元格（"Precision" "Recall" "Traditional Zero-Shot"）：
+    // 只看字符数会把它们漏掉，表格在表头处被截断
+    if (l.wordCount <= 2 && t.length <= 24) return true
     if (l.wordCount >= 3 && l.text.length < 70) return true // 多列对齐行
     if (t.length < 32 && /\d|[/.]/.test(t)) return true // 数字/斜杠数据行
     return false
   }
   const isProse = (l: Line): boolean => {
     if (isTableCaptionStart(l.text)) return false
+    if (numericRow(l)) return false
     if (l.text.length > 70 && l.wordCount >= 10) return true
     // 短行正文（窄栏/缩排段每行 50-70 字符）：大写单词开头、8 词以上、
     // 无多位数字 → 句子而非表格单元格
@@ -3542,8 +4219,20 @@ export function detectTableZones(lines: Line[], bodySize: number): void {
   const isFooterLike = (l: Line): boolean => {
     const t = l.text.trim()
     if (/^(volume|vol\.?)\s+\d+/i.test(t)) return true
-    if (/^\d{1,4}$/.test(t)) return true
-    if (t.length >= 8 && !/[a-z]/.test(t) && /\d/.test(t) && /^[A-Z0-9 ,.&:()–-]+$/.test(t)) return true
+    // 纯数字行只有出现在页顶/页底才是页码；表格首列的 "1""2""3" 是单元格，
+    // 不加位置限制会在第一行数据处把表格截断（M2FN 的 Table 3 只剩表注）
+    if (/^\d{1,4}$/.test(t)) return l.yTop < 60 || l.yTop > 690
+    // 全大写的卷期行（"IEEE TRANSACTIONS ON …, VOL. 72, 2023"）必须带大写字母：
+    // 纯数字数据行（"2.03 0.32"、"98.3 77.2 72.5 96.1 74.5"）同样没有小写字母，
+    // 不加这一条会在第一行数据处把表格截断
+    if (
+      t.length >= 8 &&
+      !/[a-z]/.test(t) &&
+      /\d/.test(t) &&
+      (t.match(/[A-Z]/g) ?? []).length >= 3 &&
+      /^[A-Z0-9 ,.&:()–-]+$/.test(t)
+    )
+      return true
     return false
   }
   /** 参考文献条目（"[1] D. Xiaobing…" / "REFERENCES"）：绝不属于表格体 */
@@ -3608,50 +4297,345 @@ export function detectTableZones(lines: Line[], bodySize: number): void {
       .sort((a, b) => a.yTop - b.yTop)
 
   const consumed = new Set<Line>()
+  // 各表注在"表注在下方"默认假设下收下的表体行（版式改判时要放回行流）
+  const capRows = new Map<Line, Line[]>()
+  // 调试：globalThis.__plTable = 页码 时打印该页每个表注的判定过程
+  const tdbgPage = (globalThis as { __plTable?: number }).__plTable
+  const tdbg = (cap: Line, msg: string): void => {
+    if (tdbgPage === cap.page) console.log(`[table p${cap.page} y=${cap.yTop.toFixed(0)}] "${cap.text.trim().slice(0, 40)}" → ${msg}`)
+  }
+  /** 表注续行：紧贴表注首行之下、同字号、左边界对齐，行距 ≤1.8 字高。
+   *  表题字号小于正文时（绝大多数期刊），其后的表题附注（"Bold indicates…"）
+   *  一并属于表题；表题与正文同字号时，只能按"未以句末标点收尾"续接。
+   *  表题折行必须先并进表题——否则续行会被当成"表体首行"（CVPR 的
+   *  "Table 2: … accu- / racy on MVTec-AD…" 只裁到表题，真正的表体全丢） */
+  const capRunOf = (cap: Line, band: { x0: number; x1: number }): Line[] => {
+    const run = [cap]
+    let last = cap
+    let text = cap.text.trim()
+    const smallCap = cap.fontSize < bodySize * 0.97
+    const centered = cap.x0 > band.x0 + 20
+    const aligned = (l: Line): boolean =>
+      Math.abs(l.x0 - cap.x0) <= 6 ||
+      // 居中排的表题：每行各自居中，左边界不齐，按行中心对齐判断
+      (centered &&
+        Math.abs((l.x0 + l.x1) / 2 - (cap.x0 + cap.x1) / 2) <= 30 &&
+        l.x0 > band.x0 + 10)
+    const nextCont = (from: Line): Line | undefined =>
+      lines
+        .filter(
+          (l) =>
+            !l.skip &&
+            l !== from &&
+            l.page === cap.page &&
+            l.yTop > from.yTop &&
+            l.yTop - from.yTop <= Math.max(from.fontSize, 6) * 1.8 + 2 &&
+            // MuPDF 行高随字形抖动 ±1pt（有无括号/升降部）：同字号行也会差 1
+            Math.abs(l.fontSize - cap.fontSize) <= 1.15 &&
+            aligned(l) &&
+            // 同一基线上还有别的文字 → 表格的一行（多个单元格）：表题至此为止，
+            // 否则第一列的单元格会被逐行吞进表题
+            baselinePeers(l, band) === 0 &&
+            !isCaptionText(l.text) &&
+            !isSectionHeadingLine(l)
+        )
+        .sort((a, b) => a.yTop - b.yTop)[0]
+    for (;;) {
+      const next = nextCont(last)
+      if (!next) break
+      // 表题与正文同字号：已以句号收尾、下一行另起大写句 → 是正文，不是表题
+      if (!smallCap && /[.!?]$/.test(text) && /^[A-Z]/.test(next.text.trim())) {
+        // 例外：CVPR 版式把表题附注（"Our method achieves the best … Bold and
+        // underline represent optimal …"）排在表题与表体之间。往下试收同字号的
+        // 整句行，其后紧贴的若是小字表格行，这些行就是附注，属于表题
+        const ext: Line[] = []
+        let e = last
+        for (;;) {
+          const c = nextCont(e)
+          if (
+            !c ||
+            isTableCaptionStart(c.text.trim()) ||
+            isFigureCaptionStart(c.text) ||
+            isSectionHeadingLine(c)
+          )
+            break
+          ext.push(c)
+          e = c
+          if (ext.length >= 6) break
+        }
+        const after = ext.length
+          ? lines
+              .filter(
+                (l) =>
+                  !l.skip &&
+                  l.page === cap.page &&
+                  l.yTop > e.yTop + 1 &&
+                  l.x0 >= band.x0 - 8 &&
+                  l.x1 <= band.x1 + 8
+              )
+              .sort((a, b) => a.yTop - b.yTop)[0]
+          : undefined
+        if (
+          after &&
+          after.yTop - e.yTop <= bodySize * 3.6 &&
+          (after.fontSize < cap.fontSize * 0.97 || baselinePeers(after, band) > 0) &&
+          isTableRow(after)
+        )
+          run.push(...ext)
+        break
+      }
+      run.push(next)
+      last = next
+      text = next.text.trim()
+    }
+    return run
+  }
+  /** 同一基线（±2pt）、同栏带内还有几条别的文字行。表题的每一行都独占一行；
+   *  表格的一行常被拆成多个单元格，同基线上有多条 */
+  const baselinePeers = (l: Line, band: { x0: number; x1: number }): number =>
+    lines.filter(
+      (o) =>
+        o !== l &&
+        !o.skip &&
+        o.page === l.page &&
+        Math.abs(o.yTop - l.yTop) <= 2 &&
+        o.x1 > band.x0 &&
+        o.x0 < band.x1
+    ).length
+
+  /** 向上找表体：表注排在表体下方的版式（CVPR/ICML："Table 3: …" 在表格之下）。
+   *  返回表体行与矩形；上方不是"表格形态"时返回 null。 */
+  const scanAbove = (
+    cap: Line
+  ): { rows: Line[]; rect: { x0: number; x1: number; y0: number; y1: number } } | null => {
+    const band = colOf(cap)
+    const above = lines
+      .filter(
+        (l) =>
+          l !== cap &&
+          !l.skip &&
+          l.page === cap.page &&
+          l.yTop > 55 &&
+          l.yTop < cap.yTop - 1 &&
+          l.yTop > cap.yTop - 420 &&
+          l.x0 >= band.x0 - 8 &&
+          l.x1 <= band.x1 + 8
+      )
+      .sort((a, b) => b.yTop - a.yTop)
+    const rows: Line[] = []
+    let prevY = cap.yTop
+    for (const l of above) {
+      // 表体末行与表注之间隔着表底横线 + 表题前距（LaTeX 约 2 行），
+      // 第一行的间距放宽；表内各行之间仍然要求紧贴
+      if (prevY - l.yTop > (rows.length === 0 ? bodySize * 3.6 : bodySize * 2.4)) break
+      if (isRefEntry(l) || isSectionHeadingLine(l) || isFigureCaptionStart(l.text)) break
+      if (isTableCaptionStart(l.text.trim())) break
+      if (l.fontSize > bodySize * 1.5) break
+      // 表格上方的正文：成句的长行（单元格一般不以句末标点收尾）
+      if (l.wordCount >= 13 && l.text.length >= 85 && /[.!?]["'”’)\]]*$/.test(l.text.trim()))
+        break
+      rows.push(l)
+      prevY = l.yTop
+    }
+    if (rows.length < 2) {
+      tdbg(cap, `向上找表体：只收到 ${rows.length} 行`)
+      return null
+    }
+    // 上方必须是"表格形态"，三条满足其一：
+    //  ① 多列表：同一基线上有 ≥2 个单元格，且这样的行占多数；
+    //  ② 数据表：六成以上是短单元格（≤3 词）或带数字的行；
+    //  ③ 文字型表格：整体字号小于正文。
+    // 表注在上的期刊（Elsevier/IEEE）表体没被认出来时，上方是正文——每行一条、
+    // 排满栏宽、正文字号——三条都不满足，不会把段落圈进表
+    const levels = new Set(rows.map((r) => Math.round(r.yTop))).size
+    const multi = [...new Set(rows.map((r) => Math.round(r.yTop)))].filter(
+      (y) => rows.filter((r) => Math.round(r.yTop) === y).length >= 2
+    ).length
+    const shortish = rows.filter((l) => l.wordCount <= 3 || /\d/.test(l.text)).length
+    const smallFont = rows.every((l) => l.fontSize <= bodySize * 0.95)
+    if (!(multi >= 2 && multi >= levels * 0.5) && shortish < rows.length * 0.6 && !smallFont) {
+      tdbg(
+        cap,
+        `向上找表体：${rows.length} 行不像表格（多列行 ${multi}/${levels}，短/数字行 ${shortish}，小字 ${smallFont}）`
+      )
+      return null
+    }
+    return {
+      rows,
+      rect: {
+        x0: Math.min(band.x0, Math.min(...rows.map((l) => l.x0)) - 2),
+        x1: band.x1,
+        y0: Math.min(...rows.map((l) => l.yTop)) - 3,
+        y1: cap.yTop - 1
+      }
+    }
+  }
+
+  /** 表注下方（跳过表题续行）紧贴的第一条内容行是否表格行 */
+  const belowIsTable = (cap: Line): boolean => {
+    const band = colOf(cap)
+    const run = capRunOf(cap, band)
+    const capEnd = run[run.length - 1]
+    const capBottom = capEnd.yTop + Math.max(capEnd.fontSize, 6)
+    const first = candidatesBelow(cap, band).find((l) => l.yTop >= capBottom - 1)
+    if (!first || first.yTop - capEnd.yTop > bodySize * 3.6) return false
+    if (isProse(first) || isSectionHeadingLine(first) || isFigureCaptionStart(first.text)) return false
+    if (baselinePeers(first, band) > 0) return true
+    return isTableRow(first)
+  }
+
+  // 版式约定投票：表注在表体上方还是下方，是整篇文档的排版约定。
+  // 单看一张表分不清——CVPR 里表注下方可能紧跟着下一张表。只在"上方像表、
+  // 下方不像"（或反之）的表注上投票，两种版式都像的不投
+  const aboveCands = new Map<Line, NonNullable<ReturnType<typeof scanAbove>>>()
+  let voteBelow = 0
+  let voteAbove = 0
+  for (const cap of lines) {
+    if (cap.skip || !isTableCaptionStart(cap.text.trim())) continue
+    if (cap.text.trim().length > 500) continue
+    const afterNum = cap.text.trim().replace(TABLE_CAPTION_RE, '').trim().replace(/^[.:：，,、\-—–]\s*/, '')
+    if (/^[a-z]/.test(afterNum)) continue
+    const a = scanAbove(cap)
+    if (a) aboveCands.set(cap, a)
+    const b = belowIsTable(cap)
+    tdbg(cap, `版式投票：上方像表=${a ? `是（${a.rows.length} 行）` : '否'}，下方像表=${b ? '是' : '否'}`)
+    if (a && !b) voteBelow++
+    else if (b && !a) voteAbove++
+  }
+  const captionBelowDoc = voteBelow >= 2 && voteBelow > voteAbove
+  if (tdbgPage)
+    console.log(
+      `[table] 版式投票：表注在下方 ${voteBelow}，在上方 ${voteAbove} → ${captionBelowDoc ? '表注在下方' : '表注在上方'}`
+    )
+
   for (const cap of [...lines]) {
     if (cap.skip) continue
     if (!isTableCaptionStart(cap.text.trim())) continue
-    if (cap.text.trim().length > 130) continue
+    if (cap.text.trim().length > 500) {
+      tdbg(cap, '表注过长，跳过')
+      continue
+    }
     // 行内散文提及 "Table V reports the 95% CI of…"：编号后紧跟小写词
     const afterNum = cap.text.trim().replace(TABLE_CAPTION_RE, '').trim().replace(/^[.:：，,、\-—–]\s*/, '')
-    if (/^[a-z]/.test(afterNum)) continue
+    if (/^[a-z]/.test(afterNum)) {
+      tdbg(cap, '正文提及（编号后是小写词），跳过')
+      continue
+    }
     const band = colOf(cap)
-    const below = candidatesBelow(cap, band)
+    const run = capRunOf(cap, band)
+    const capEnd = run[run.length - 1]
+    const capBottom = capEnd.yTop + Math.max(capEnd.fontSize, 6)
+    const below = candidatesBelow(cap, band).filter((l) => l.yTop >= capBottom - 1)
     // IEEE 算法浮动体："TABLE N" 表注正下方是 "ALGORITHM M" → 交给算法检测
     if (below[0] && ALGO_CAPTION_RE.test(below[0].text.trim())) continue
 
     const rows: Line[] = []
-    let prevY = cap.yTop
+    let prevY = capEnd.yTop
+    let stopWhy = ''
+    let stopLine: Line | null = null
     for (const l of below) {
       if (consumed.has(l)) continue
-      // 段间空隙（>2.4 行高）→ 表格已结束
-      if (l.yTop - prevY > bodySize * 2.4) break
-      if (isRefEntry(l) || isFooterLike(l) || isProse(l) || isSectionHeadingLine(l)) break
+      stopLine = l
+      // 表题与表体之间隔着表题后距 + 表顶横线（Springer 约 2.5 行），第一行
+      // 放宽；表内各行之间仍要求紧贴（>2.4 行高即表格已结束）。
+      // 放宽只对"短单元格"生效：下面第一行必须通过 isTableRow，正文行不会进来
+      if (l.yTop - prevY > (rows.length === 0 ? bodySize * 3.6 : bodySize * 2.4)) {
+        stopWhy = `间距 ${(l.yTop - prevY).toFixed(0)}pt 超限`
+        break
+      }
+      if (isRefEntry(l) || isFooterLike(l) || isProse(l) || isSectionHeadingLine(l)) {
+        stopWhy = `像文献条目/页脚/正文/标题（${isRefEntry(l) ? 'ref ' : ''}${isFooterLike(l) ? 'footer ' : ''}${isProse(l) ? 'prose ' : ''}${isSectionHeadingLine(l) ? 'heading' : ''}）`
+        break
+      }
       // 下一个表注（同页连续排版的 TABLE N / 表N）→ 当前表结束
-      if (isTableCaptionStart(l.text.trim())) break
+      if (isTableCaptionStart(l.text.trim())) {
+        stopWhy = '遇到下一个表注'
+        break
+      }
       // 图注绝不可能是表格行（MDPI Table 3 后面紧跟 Figure 9，曾被吞进裁图）
-      if (/^\s*(?:fig(?:ure)?\.?)\s*\d+/i.test(l.text.trim())) break
-      if (l.fontSize > bodySize * 1.5) break
-      if (!isTableRow(l)) break
-      if (l.yTop + Math.max(l.fontSize, 6) - cap.yTop > 340) break
+      if (isFigureCaptionStart(l.text)) {
+        stopWhy = '遇到图注'
+        break
+      }
+      if (l.fontSize > bodySize * 1.5) {
+        stopWhy = '字号过大'
+        break
+      }
+      if (!isTableRow(l)) {
+        stopWhy = `不像表格行（${l.wordCount} 词，${l.text.length} 字符）`
+        break
+      }
+      if (l.yTop + Math.max(l.fontSize, 6) - cap.yTop > 340) {
+        stopWhy = '超出 340pt'
+        break
+      }
       rows.push(l)
       prevY = l.yTop
+      stopLine = null
+    }
+    // 收到的行整体必须是"表格形态"（三条满足其一：多列行占多数 / 六成以上是短单元格
+    // 或数字行 / 整体小字）。isTableRow 的"≥3 词且 <70 字符"会把窄栏正文逐行收下——
+    // 表后正文与表注的间距一旦小于首行间距阈值（3.6 字高），整段正文被吞进裁图
+    let shapeWhy = ''
+    if (rows.length >= 2) {
+      const levels = new Set(rows.map((r) => Math.round(r.yTop))).size
+      // "多列行"：同一基线上 ≥3 个单元格，或 2 个短单元格。正文行里的行内公式/
+      // 引用也会把一行拆成 2 条长片段，不算
+      const multi = [...new Set(rows.map((r) => Math.round(r.yTop)))].filter((y) => {
+        const cells = rows.filter((r) => Math.round(r.yTop) === y)
+        return (
+          cells.length >= 3 ||
+          (cells.length === 2 && cells.every((c) => c.text.length < 40) && cells.reduce((n, c) => n + c.text.length, 0) < 80)
+        )
+      }).length
+      const shortish = rows.filter((l) => l.wordCount <= 3 || numericRow(l)).length
+      const smallFont = rows.every((l) => l.fontSize <= bodySize * 0.95)
+      if (!(multi >= 2 && multi >= levels * 0.5) && shortish < rows.length * 0.6 && !smallFont) {
+        shapeWhy = `；但不像表格（多列行 ${multi}/${levels}，短/数字行 ${shortish}，小字 ${smallFont}），不收`
+        rows.length = 0
+      } else shapeWhy = `（多列行 ${multi}/${levels}，短/数字行 ${shortish}，小字 ${smallFont}）`
     }
     const boundary = below.find((l) => !rows.includes(l)) ?? null
+    tdbg(
+      cap,
+      `向下收到 ${rows.length} 行` +
+        (rows.length
+          ? `（首行 y=${rows[0].yTop.toFixed(0)} "${rows[0].text.slice(0, 24)}"）`
+          : '') +
+        (stopWhy && stopLine
+          ? `；停在 y=${stopLine.yTop.toFixed(0)} x=${stopLine.x0.toFixed(0)}..${stopLine.x1.toFixed(0)} "${stopLine.text.slice(0, 24)}"：${stopWhy}`
+          : '') +
+        shapeWhy
+    )
 
     if (rows.length < 2) {
       // 表体未被 isTableRow 收下（多列短单元格/矢量表）：按"行间空隙"
       // 收集紧接表注的连续行，直到出现 >2.4 行高的空隙或章节标题。
       // 表体文本保留在 zoneText 覆盖层，视觉裁图完整，不会只剩表注 26pt。
       const bandRows: Line[] = []
-      let prev = cap
+      let prev = capEnd
       // 表体结束判据：表格行通常横跨大半栏宽；图表的刻度/图例标签很短。
       // 连续 3 条窄行出现即认为进入图区，y1 取最后一条"宽行"的底部。
       const bandW = band.x1 - band.x0
       let lastWide: Line | null = null
       let narrowRun = 0
       for (const l of below) {
-        if (l.yTop - prev.yTop > bodySize * 2.4) break
+        // 表体与下方正文之间（LaTeX 的 \intextsep、期刊排版的表后间距）
+        // 至少空出大半行，而表内行距稳定。收够 3 行后用实测行距判定：
+        // 行距 10–11pt 的密排表，固定的 2.4×字号（≈21pt）会把表后第一行正文
+        // 也收进来
+        let maxGap = bodySize * 2.4
+        if (bandRows.length >= 3) {
+          const ds: number[] = []
+          for (let k = 1; k < bandRows.length; k++) {
+            const d = bandRows[k].yTop - bandRows[k - 1].yTop
+            if (d > 0) ds.push(d)
+          }
+          ds.sort((a, b) => a - b)
+          const pitch = ds[Math.floor(ds.length / 2)]
+          maxGap = Math.min(maxGap, pitch * 1.65 + 2)
+        }
+        if (l.yTop - prev.yTop > maxGap) break
         if (isRefEntry(l) || isFooterLike(l) || isSectionHeadingLine(l)) break
         // 下一张图注开始 → 表格结束（MDPI Table 3 后紧跟 Figure 9 图注）
         if (/^\s*(?:fig(?:ure)?\.?)\s*\d+/i.test(l.text.trim())) break
@@ -3664,12 +4648,23 @@ export function detectTableZones(lines: Line[], bodySize: number): void {
         } else if (++narrowRun >= 3) break
       }
       const last = lastWide ?? bandRows[bandRows.length - 1]
-      const y1 = Math.min(last ? last.yTop + Math.max(last.fontSize, 6) + 4 : cap.yTop + 340, 752)
-      if (y1 - cap.yTop < bodySize * 2) continue // 下方紧挨正文 → 不算表格
+      if (!last) {
+        tdbg(cap, '表题下方没有紧贴的行，不算表')
+        continue
+      }
+      const y1 = Math.min(last.yTop + Math.max(last.fontSize, 6) + 4, 752)
+      if (y1 - capBottom < bodySize * 2) {
+        tdbg(
+          cap,
+          `按行距只收到 y=${y1.toFixed(0)}（表题下只有 ${(y1 - capBottom).toFixed(0)}pt），不算表`
+        )
+        continue // 下方紧挨正文 → 不算表格
+      }
+      tdbg(cap, `按行距收成表格区 y=${(capBottom + 1).toFixed(0)}..${y1.toFixed(0)}，${bandRows.length} 行`)
       cap.tableZone = {
         x0: band.x0,
         x1: band.x1,
-        y0: cap.yTop + Math.max(cap.fontSize, 6) + 1,
+        y0: capBottom + 1,
         y1
       }
       cap.zoneText = collectZoneText(lines, cap.page, cap.tableZone)
@@ -3689,7 +4684,63 @@ export function detectTableZones(lines: Line[], bodySize: number): void {
     }
     cap.zoneText = collectZoneText(lines, cap.page, cap.tableZone)
     for (const r of rows) consumed.add(r)
+    capRows.set(cap, rows)
+    tdbg(cap, `按行判据收成表格区 y=${cap.tableZone.y0.toFixed(0)}..${cap.tableZone.y1.toFixed(0)}`)
   }
+
+  /** 表注下方的行被"表注在上方"的默认假设收成表体、从行流里删除了；版式投票
+   *  改判"表体在上方"或区域被清除时，这些行是正文，必须放回 */
+  const releaseBelow = (cap: Line): void => {
+    for (const r of capRows.get(cap) ?? []) consumed.delete(r)
+    capRows.delete(cap)
+  }
+
+  // 表注在表体下方的版式：按文档级投票结果应用"向上找表体"的候选
+  if (captionBelowDoc) {
+    for (const cap of lines) {
+      if (cap.skip || cap.tableAlgo) continue
+      if (!isTableCaptionStart(cap.text.trim())) continue
+      const a = aboveCands.get(cap)
+      if (a) {
+        cap.tableZone = a.rect
+        cap.zoneText = collectZoneText(lines, cap.page, a.rect)
+        cap.tableCapBelow = true
+        releaseBelow(cap)
+        tdbg(cap, `表注在下方：向上收成表格区 y=${a.rect.y0.toFixed(0)}..${a.rect.y1.toFixed(0)}，${a.rows.length} 行`)
+      } else if (cap.tableZone) {
+        // 表注在下方时，表注之下紧贴的"表体"只可能是下一张表或正文：
+        // 按"表注在上方"收出来的区域是错的（表体在上一页，或没认出来）
+        tdbg(cap, '表注在下方：本页上方没有表体（跨页表），清除按表注在上方收出的区域')
+        cap.tableZone = undefined
+        cap.zoneText = undefined
+        releaseBelow(cap)
+      }
+    }
+  } else {
+    // 表注在上方为主，但个别表注上方才是表体（版式混排）：只对"下方不像表"
+    // 的表注补用向上找到的表体
+    for (const [cap, a] of aboveCands) {
+      if (cap.skip || cap.tableAlgo || belowIsTable(cap)) continue
+      if (cap.tableZone) {
+        cap.tableZone = undefined
+        cap.zoneText = undefined
+      }
+      cap.tableZone = a.rect
+      cap.zoneText = collectZoneText(lines, cap.page, a.rect)
+      cap.tableCapBelow = true
+      releaseBelow(cap)
+      tdbg(cap, `表注在下方（混排）：向上收成表格区 y=${a.rect.y0.toFixed(0)}..${a.rect.y1.toFixed(0)}，${a.rows.length} 行`)
+    }
+  }
+
+  // 表题的折行续行/附注标记为该表注的续行：linesToBlocks 建表块时并入表题
+  // （否则续行成为表上方的孤立段落：CVPR "Table 2: … accu-" / "racy on MVTec-AD…"）
+  for (const cap of lines) {
+    if (cap.skip || !cap.tableZone || !isTableCaptionStart(cap.text.trim())) continue
+    for (const r of capRunOf(cap, colOf(cap)).slice(1)) r.capCont = cap
+  }
+  for (const l of lines) if (l.capCont && !l.capCont.tableZone) l.capCont = undefined
+
   // 表格与下方图共处一区时（MDPI p13 Table3 + Figure9），把表格下界收到
   // 最后一条"贴栏边"的表格行：图表刻度/图例从 x≈131 开始，不贴栏左缘。
   for (const cap of lines) {
@@ -3721,10 +4772,12 @@ export function detectTableZones(lines: Line[], bodySize: number): void {
   // 过短的表格 zone（caption-only）不生成空裁图：保留图注为普通段落，
   // 表体文字按正文块渲染，避免 12-26pt 的空框
   for (const l of lines) {
+    if (l.capCont && !l.capCont.tableZone) l.capCont = undefined
     if (l.tableZone && l.tableZone.y1 - l.tableZone.y0 < 32) {
       l.tableZone = undefined
       l.tableAlgo = false
       l.zoneText = undefined
+      for (const c of lines) if (c.capCont === l) c.capCont = undefined
     }
   }
 
@@ -4045,6 +5098,18 @@ function markCaptions(blocks: ReflowBlock[]): void {
 const REFERENCES_HEADING_RE = /^\s*(references?|bibliography|参考文献|文献)\s*$/i
 const REFERENCES_START_RE = /^(references?|bibliography|参考文献)\b/i
 const REFS_END_HEADING_RE = /^\s*(appendix|appendices|supplementary|acknowledge?ments?|附录|致谢)\b/i
+/** 行是附录标题（文献区的结束标志）："Appendix A …"、"D.2 Short-term Forecasting"、
+ *  粗体的字母编号标题（ICML/ACL "A Experimental Details"、"B.1 Who&When Protocol Baselines"）。
+ *  字母编号 + 标题的形态与作者-年份式条目（"A. Kumar, …"）同形，必须整行短且整行粗体 */
+function isAppendixHeadingLine(l: Line): boolean {
+  const t = l.text.trim()
+  if (REFS_END_HEADING_RE.test(t) || /^[A-Z]\.\d/.test(t)) return true
+  if (!l.bold || t.length > 70) return false
+  return (
+    /^[A-Z]\.?\s+[A-Z][A-Za-z&-]+(?:\s+[A-Za-z0-9&-]+){0,6}$/.test(t) ||
+    /^[A-Z]\.\s+[A-Z][A-Z\s-]{6,}$/.test(t)
+  )
+}
 
 /** 参考文献标题回位：居中排版的 REFERENCES（x0 偏离栏锚）会被列锚评分
  *  排到栏尾，落进文献条目流中间。移回几何位置——同栏、yTop 在其下方的
@@ -4057,12 +5122,15 @@ export function reorderReferenceHeading(lines: Line[]): void {
     if (l.text.trim().length > 20) continue
     l.isRefStart = true
     // 几何上的下一条同栏行（文献首条目）
+    // 横向重叠只留 15pt 余量：Elsevier 左栏正文行右缘 288 与右栏 "References"
+    // 左缘 306 只隔 18pt，旧余量 ±40 会把它当成"标题下方的第一条行"，标题被移到
+    // 左栏正文中间，文献区起点丢失（整区 0 条 ref-entry）
     let target = -1
     for (let j = 0; j < lines.length; j++) {
       const x = lines[j]
-      if (j === i || x.page !== l.page) continue
-      if (x.yTop <= l.yTop) continue
-      if (x.x1 < l.x0 - 40 || x.x0 > l.x1 + 40) continue // 异栏行不算
+      if (j === i || x.page !== l.page || x.skip) continue
+      if (x.yTop <= l.yTop + 1) continue
+      if (x.x1 < l.x0 - 15 || x.x0 > l.x1 + 15) continue // 异栏行不算
       if (target === -1 || x.yTop < lines[target].yTop) target = j
     }
     if (target > -1 && target < i) {
@@ -4073,38 +5141,103 @@ export function reorderReferenceHeading(lines: Line[]): void {
 }
 
 export function markReferences(blocks: ReflowBlock[]): void {
+  /** html 从第 n 个可见字符起的部分（跳过标签；再跳过紧随其后的闭合标签） */
+  const htmlAfter = (html: string, n: number): string => {
+    let count = 0
+    let i = 0
+    while (i < html.length && count < n) {
+      if (html[i] === '<') {
+        const j = html.indexOf('>', i)
+        if (j < 0) break
+        i = j + 1
+        continue
+      }
+      count++
+      i++
+    }
+    return html.slice(i).replace(/^(?:<\/[a-z]+>\s*)+/i, '').trimStart()
+  }
   let inRefs = false
-  for (const b of blocks) {
+  /** 条目正文字号（判断文献区内的短块是不是更大的附录标题） */
+  let refFs = 0
+  /** 区内最近一条条目的编号（拆连排条目时校验"编号 = 上一条 + 1"） */
+  let lastRefNum = 0
+  /** 本区条目风格：首条带数字编号则为 'num' */
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i]
     const t = b.text.trim()
     if (!inRefs) {
-      // 触发形态①：标题独立成块（heading 或 fs=正文的短行 paragraph）
-      if ((b.kind === 'heading' || b.kind === 'paragraph') && REFERENCES_HEADING_RE.test(t)) {
+      // 触发形态①：标题独立成块（heading 或 fs=正文的短行 paragraph）。
+      // 同一视觉行上还有别的块起始 → 是表格的列标题单元格（综述长表的 "References" 列）
+      if (
+        (b.kind === 'heading' || b.kind === 'paragraph') &&
+        !refCellBlocks.has(b) &&
+        REFERENCES_HEADING_RE.test(t) &&
+        t.length <= 20
+      ) {
         inRefs = true
+        refFs = 0
+        lastRefNum = 0
         continue
       }
       // 触发形态②：标题与首条目合并为一段（"REFERENCES [1] D. Xiaobing…"
       // 或 tiny-skip 丢掉 [N] 标记后的 "REFERENCES S. Lu, J. Lu…"——
-      // 靠条目内的期刊标记（引号/卷期/页码）认定，散文 "References are
-      // listed…" 无这些标记天然免疫）
-      if (
-        b.kind === 'paragraph' &&
-        !b.role &&
-        REFERENCES_START_RE.test(t) &&
-        /["“]|\[\s*\d|vol\.|pp\.|doi:/i.test(t)
-      ) {
-        inRefs = true
-        b.role = 'ref-entry'
+      // 靠条目内的期刊标记（引号/卷期/页码）或作者表形态（"Chen H, Liu Z,"）认定，
+      // 散文 "References are listed…" 无这些标记天然免疫）
+      const m = /^(references?|bibliography)\s+/i.exec(t)
+      if (b.kind === 'paragraph' && !b.role && m) {
+        const rest = t.slice(m[0].length)
+        const entryLike =
+          /["“]|\[\s*\d|vol\.|pp\.|doi:/i.test(rest) ||
+          /^\d{1,3}\.?\s+[A-Z]/.test(rest) ||
+          /^[A-Z][a-z.'-]+ [A-Z]{1,3}[,.]/.test(rest)
+        if (entryLike) {
+          // 标题与首条目拆开：标题独立成二级标题，其余作为第一条条目
+          blocks.splice(i, 0, {
+            kind: 'heading',
+            level: 2,
+            page: b.page,
+            text: m[1].replace(/^./, (c) => c.toUpperCase()),
+            top: b.top,
+            left: b.left,
+            firstFontSize: b.firstFontSize
+          })
+          b.text = rest
+          if (b.html) {
+            const h = htmlAfter(b.html, m[0].length)
+            if (h) b.html = h
+          }
+          b.role = 'ref-entry'
+          if (!refFs && b.firstFontSize) refFs = b.firstFontSize
+          inRefs = true
+        }
       }
       continue
     }
+    // 附录标题 "A Experimental Details"（ICML/ACL：字母编号 + 标题，粗体、无点号）：
+    // 文献区内不判标题，它落成了短段落——结束文献区并升为二级标题
+    if (
+      /^[A-Z]\.?\s+[A-Z][A-Za-z&-]+(?:\s+[A-Za-z&-]+){0,6}$/.test(t) &&
+      t.split(/\s+/).length <= 8 &&
+      (b.bold || !refFs || (b.firstFontSize ?? 0) > refFs * 1.03)
+    ) {
+      b.kind = 'heading'
+      b.level = 2
+      inRefs = false
+      continue
+    }
     // 附录标题常被归成 paragraph（"D.2 SHORT-TERM FORECASTING"）：
-    // 结束文献区不能只看 heading，否则附录全文被标成 ref-entry
+    // 结束文献区不能只看 heading，否则附录全文被标成 ref-entry。
+    // 不 break：综述里表格的列标题 "References" 可能先开过一次文献区，
+    // 后面真正的 References 标题还要能再开
     if (
       REFS_END_HEADING_RE.test(t) ||
       /^[A-Z]\.\d/.test(t) ||
       /^[A-Z]\.\s+[A-Z][A-Z\s-]{6,}$/.test(t)
-    )
-      break
+    ) {
+      inRefs = false
+      continue
+    }
     // 条目段（含被章节编号模式误判成 heading 的——作者缩写 "H. Ahmad" 与
     // "A. Section" 撞车）：条目特征（et al./卷期/引号/[N]）降级回段落
     if (b.kind === 'heading' && /et al\.|vol\.|pp\.|["“]|\[\s*\d|doi:|arXiv:/i.test(t)) {
@@ -4112,6 +5245,45 @@ export function markReferences(blocks: ReflowBlock[]): void {
       b.role = 'ref-entry'
       continue
     }
-    if (b.kind === 'paragraph' && (!b.role || b.role === 'list-item')) b.role = 'ref-entry'
+    // 文献区里的标题块 = 文献区已结束（行级遇到附录标题会解除文献区，之后的标题
+    // 恢复正常判定）
+    if (b.kind === 'heading') {
+      inRefs = false
+      continue
+    }
+    // 条目段：文献区在标题/附录标题处结束（见上），区内的普通段落即条目
+    if (b.kind === 'paragraph' && (!b.role || b.role === 'list-item')) {
+      b.role = 'ref-entry'
+      if (!refFs && b.firstFontSize) refFs = b.firstFontSize
+      // 同一段里连排的下一条（Elsevier MSSP：条目之间不另起一行，
+      // "…(Accessed 8 September 2021). [2] Y. Lei, B. Yang, …"）：按"编号 = 上一条 + 1"拆开
+      const lead = /^\[(\d{1,3})\]\s|(?<!\S)(\d{1,3})\.\s/.exec(t)
+      if (lead) lastRefNum = Number(lead[1] ?? lead[2])
+      const styleRe = lead?.[1] !== undefined ? /\s\[(\d{1,3})\]\s(?=[A-Z])/g : /\s(\d{1,3})\.\s(?=[A-Z])/g
+      const parts: string[] = []
+      let text = t
+      for (;;) {
+        let hit: RegExpExecArray | null = null
+        styleRe.lastIndex = 0
+        for (let m = styleRe.exec(text); m; m = styleRe.exec(text)) {
+          if (Number(m[1]) === lastRefNum + 1) {
+            hit = m
+            break
+          }
+        }
+        if (!hit || hit.index < 20) break
+        parts.push(text.slice(hit.index + 1))
+        lastRefNum = Number(hit[1])
+        text = text.slice(0, hit.index)
+      }
+      if (parts.length > 0) {
+        b.text = text
+        b.html = undefined // 文本被切开，原富文本不再对应；退回纯文本
+        const extra: ReflowBlock[] = []
+        for (const p of parts.reverse()) extra.push({ ...b, text: p, html: undefined, role: 'ref-entry' })
+        blocks.splice(i + 1, 0, ...extra)
+        i += extra.length
+      }
+    }
   }
 }

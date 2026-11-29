@@ -703,6 +703,14 @@ body.reflow-mode .zoomer { display: none; }
 /* 算法框原子块（对标 no-reflow-code-i）：表题保持原文大小写（"Algorithm 1"），
  * 伪代码体裁图带浅底衬，视觉上区别于数据表 */
 #reflow-article figure.table.algorithm figcaption { text-transform: none; }
+/* 表注在表体下方的版式：表题的间距改到上方 */
+#reflow-article figure.table.cap-below figcaption {
+  margin-bottom: 0;
+  margin-top: 0.5em;
+  text-transform: none;
+}
+/* 成句的长表注不转大写 */
+#reflow-article figure.table.long-cap figcaption { text-transform: none; }
 #reflow-article figure.table.algorithm img {
   border: 1px solid var(--line);
   background: #fafafa;

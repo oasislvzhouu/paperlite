@@ -467,8 +467,15 @@ function renderReflow(): void {
           .join('')
         overlay = `<div class="atomic-text" aria-hidden="true">${spans}</div>`
       }
+      // 表注排在表体下方的版式（CVPR/ICML/Springer 部分论文）：表题放在裁图之后。
+      // 成句的长表注（CVPR "Table 1: Comparison of … Bold and underline represent …"）
+      // 不转大写：整段大写难读；大写只留给 "TABLE I" 式短表号
+      const capCls = `${b.captionBelow ? ' cap-below' : ''}${(b.text ?? '').trim().length > 80 ? ' long-cap' : ''}`
+      const caption = `<figcaption>${body}</figcaption>`
       parts.push(
-        `<figure class="figure table${algoCls}" data-bi="${bi}"><figcaption>${body}</figcaption><div class="atomic">${overlay}</div></figure>`
+        b.captionBelow
+          ? `<figure class="figure table${capCls}${algoCls}" data-bi="${bi}"><div class="atomic">${overlay}</div>${caption}</figure>`
+          : `<figure class="figure table${capCls}${algoCls}" data-bi="${bi}">${caption}<div class="atomic">${overlay}</div></figure>`
       )
     } else if (b.kind === 'heading') {
       const lvl = clamp(b.level ?? 3, 1, 4)
@@ -596,7 +603,13 @@ async function cropMupdfRegion(
   return trimmed.toDataURL('image/png')
 }
 
-function insertFigure(pageNo: number, yTop: number, dataUrl: string, naturalRatio = 1): void {
+function insertFigure(
+  pageNo: number,
+  yTop: number,
+  dataUrl: string,
+  naturalRatio = 1,
+  mark?: VectorMark
+): void {
   const article = $('#reflow-article')
   if (!blocks) return
   const key = `${pageNo}-${Math.round(yTop)}`
@@ -610,6 +623,7 @@ function insertFigure(pageNo: number, yTop: number, dataUrl: string, naturalRati
   const pct = Math.round(Math.min(100, Math.max(42, naturalRatio * 115)))
   img.style.maxWidth = pct + '%'
   fig.appendChild(img)
+  tagVectorFigure(fig, mark)
   // 插到同页第一个 top >= 图片顶的块之前；没有则放页尾（下一页分隔符前）
   // 按 y 序找锚点：blocks 数组因跨页合并可能不是 top 单调的，直接 find
   // 会命中页尾块，把图插到错误位置（MDPI Fig.4 曾被插到页末）
@@ -914,12 +928,24 @@ function showRenderDownTip(): void {
 
 let vectorAttachRunning = false
 
+/** 矢量兜底插入的图打上页码与 y 范围：pdf.js 位图管线随后就位时，同一位置的
+ *  位图才是正主（更完整、分辨率更高），要撤掉这张区域裁图，否则一张插图出现两次 */
+type VectorMark = { page: number; y0: number; y1: number }
+function tagVectorFigure(fig: HTMLElement, mark: VectorMark | undefined): void {
+  if (!mark) return
+  fig.dataset['vec'] = '1'
+  fig.dataset['page'] = String(mark.page)
+  fig.dataset['y0'] = String(Math.round(mark.y0))
+  fig.dataset['y1'] = String(Math.round(mark.y1))
+}
+
 /** pdf.js 渲染不可用时的矢量插图兜底：只用 MuPDF 页面画布，
  *  按图注上方区域裁图（不依赖 getOperatorList / 页面 render）。 */
 function insertFigureAtCaption(
   cap: ReflowBlock,
   dataUrl: string,
-  naturalRatio = 1
+  naturalRatio = 1,
+  mark?: VectorMark
 ): boolean {
   const article = $('#reflow-article')
   const nodes = [...article.querySelectorAll<HTMLElement>('[data-bi]')]
@@ -939,6 +965,7 @@ function insertFigureAtCaption(
   img.src = dataUrl
   img.style.maxWidth = Math.round(Math.min(100, Math.max(42, naturalRatio * 115))) + '%'
   fig.appendChild(img)
+  tagVectorFigure(fig, mark)
   el.parentNode.insertBefore(fig, el)
   return true
 }
@@ -946,7 +973,8 @@ function insertFigureAtCaption(
 function insertFigureAfterCaption(
   cap: ReflowBlock,
   dataUrl: string,
-  naturalRatio = 1
+  naturalRatio = 1,
+  mark?: VectorMark
 ): boolean {
   const article = $('#reflow-article')
   if (!blocks) return false
@@ -969,11 +997,17 @@ function insertFigureAfterCaption(
   img.src = dataUrl
   img.style.maxWidth = Math.round(Math.min(100, Math.max(42, naturalRatio * 115))) + '%'
   fig.appendChild(img)
+  tagVectorFigure(fig, mark)
   el.parentNode.insertBefore(fig, el)
   return true
 }
 
-function insertFigureBeforePageSep(pageNext: number, dataUrl: string, naturalRatio = 1): void {
+function insertFigureBeforePageSep(
+  pageNext: number,
+  dataUrl: string,
+  naturalRatio = 1,
+  mark?: VectorMark
+): void {
   const article = $('#reflow-article')
   const sep = article.querySelector<HTMLElement>(`.page-sep[data-page="${pageNext}"]`)
   if (!sep?.parentNode) return
@@ -983,6 +1017,7 @@ function insertFigureBeforePageSep(pageNext: number, dataUrl: string, naturalRat
   img.src = dataUrl
   img.style.maxWidth = Math.round(Math.min(100, Math.max(42, naturalRatio * 115))) + '%'
   fig.appendChild(img)
+  tagVectorFigure(fig, mark)
   sep.parentNode.insertBefore(fig, sep)
 }
 
@@ -1129,7 +1164,8 @@ async function attachVectorFigures(): Promise<void> {
         if (!url) continue
         const ratio = vpW > 0 ? (reg.x1 - reg.x0) / vpW : 1
         const cap = (reg as { cap?: ReflowBlock }).cap
-        if (!cap || !insertFigureAtCaption(cap, url, ratio)) insertFigure(p, reg.y0, url, ratio)
+        const mark = { page: p, y0: reg.y0, y1: reg.y1 }
+        if (!cap || !insertFigureAtCaption(cap, url, ratio, mark)) insertFigure(p, reg.y0, url, ratio, mark)
         inserted++
       }
       // 图注在页顶、图在上一页底部的跨页浮动体
@@ -1161,7 +1197,7 @@ async function attachVectorFigures(): Promise<void> {
             const right = Math.min(vpW - 12, (cap.right ?? vpW - 30) + 4)
             const url = await cropMupdfRegion(p, { x0: left, y0, x1: right, y1 })
             if (!url) continue
-            if (insertFigureAfterCaption(cap, url, vpW > 0 ? (right - left) / vpW : 1)) {
+            if (insertFigureAfterCaption(cap, url, vpW > 0 ? (right - left) / vpW : 1, { page: p, y0, y1 })) {
               inserted++
               topCaps.splice(topCaps.indexOf(cap), 1)
             }
@@ -1184,7 +1220,7 @@ async function attachVectorFigures(): Promise<void> {
               const right = Math.min(pW - 12, (cap.right ?? pW - 30) + 4)
               const url = await cropMupdfRegion(p - 1, { x0: left, y0, x1: right, y1 })
               if (!url) continue
-              insertFigureBeforePageSep(p, url, pW > 0 ? (right - left) / pW : 1)
+              insertFigureBeforePageSep(p, url, pW > 0 ? (right - left) / pW : 1, { page: p - 1, y0, y1 })
               inserted++
             }
           }
@@ -1296,6 +1332,25 @@ async function attachImages(): Promise<void> {
       for (const im of imgs) {
         if (im.image) {
           const ratio = vp.width > 0 ? (im.x1 - im.x0) / vp.width : 1
+          // 与矢量兜底的区域裁图去重（两者针对同一张插图各出一张，曾一张图出现两次）：
+          // ① 位图盖住区域裁图 ≥80% 的高度 → 区域裁图只是这张位图的局部，撤掉它；
+          //  ② 位图有 ≥60% 落在区域裁图里，而区域裁图明显更大（图外还有矢量标注）
+          //  → 区域裁图已包含位图，不再插入位图
+          const ir = (im as { imgRect?: { x0: number; y0: number; x1: number; y1: number } }).imgRect
+          let coveredByVector = false
+          const articleEl = document.querySelector<HTMLElement>('#reflow-article')
+          const vecs = [...(articleEl?.querySelectorAll<HTMLElement>('figure.figure[data-vec="1"]') ?? [])].filter(
+            (vf) => vf.dataset['page'] === String(p)
+          )
+          for (const vf of vecs) {
+            const y0 = Number(vf.dataset['y0'])
+            const y1 = Number(vf.dataset['y1'])
+            if (!ir || !(y1 > y0)) continue
+            const iy = Math.max(0, Math.min(ir.y1, y1) - Math.max(ir.y0, y0))
+            if (iy >= (y1 - y0) * 0.8) vf.remove()
+            else if (iy >= (ir.y1 - ir.y0) * 0.6) coveredByVector = true
+          }
+          if (coveredByVector) continue
           insertFigure(p, im.yTop, im.image, ratio)
           inserted++
         }
