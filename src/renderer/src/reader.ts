@@ -7,7 +7,9 @@ import {
   extractReflowBlocksMupdf,
   cropPageImages,
   isFigureCaptionStart,
+  isFigureCaptionBlock,
   isCaptionText,
+  countWords,
   type MupdfPageLike,
   type ReflowBlock
 } from './reflow'
@@ -241,9 +243,7 @@ export async function openReader(id: number): Promise<void> {
     const mupdfDoc = mupdfMod.Document.openDocument(buf, 'application/pdf')
     mupdfDocRef = mupdfDoc as unknown as NonNullable<typeof mupdfDocRef>
     const mupdfPages: MupdfPageLike[] = []
-    for (let p = 0; p < mupdfDoc.countPages(); p++) {
-      mupdfPages.push(mupdfDoc.loadPage(p) as unknown as MupdfPageLike)
-    }
+    for (let p = 0; p < mupdfDoc.countPages(); p++) mupdfPages.push(mupdfDoc.loadPage(p) as unknown as MupdfPageLike)
     blocks = await extractReflowBlocksMupdf(mupdfPages)
   } catch (err) {
     console.warn('[paperlite] MuPDF 提取失败，回退 pdf.js 管线', err)
@@ -471,7 +471,8 @@ function renderReflow(): void {
       // 成句的长表注（CVPR "Table 1: Comparison of … Bold and underline represent …"）
       // 不转大写：整段大写难读；大写只留给 "TABLE I" 式短表号
       const capCls = `${b.captionBelow ? ' cap-below' : ''}${(b.text ?? '').trim().length > 80 ? ' long-cap' : ''}`
-      const caption = `<figcaption>${body}</figcaption>`
+      // 无标题的代码清单：裁图上方没有题名，不出空的 figcaption
+      const caption = (b.text ?? '').trim() ? `<figcaption>${body}</figcaption>` : ''
       parts.push(
         b.captionBelow
           ? `<figure class="figure table${capCls}${algoCls}" data-bi="${bi}"><div class="atomic">${overlay}</div>${caption}</figure>`
@@ -533,12 +534,20 @@ function removeTextBlocksInRegions(
     if (b.kind === 'image' || b.kind === 'table') return
     if (b.role === 'caption') return
     if (isCaptionText(b.text)) return
+    // 横向按块的中线判：左栏图区的右界（栏缝 + 6）加上 10pt 容差会伸进右栏 8pt，按左缘判会把
+    // 右栏顶格排的标题（"5.2. TFF case"、"6. Conclusion"）当成图内文字删掉
+    const cx =
+      b.rect
+        ? (b.rect.x0 + b.rect.x1) / 2
+        : b.left !== undefined && b.right !== undefined
+          ? (b.left + b.right) / 2
+          : (b.left ?? 0)
     const inside = regions.some(
       (r) =>
         b.top! >= r.y0 - 4 &&
         b.top! <= r.y1 + 4 &&
-        (b.left ?? r.x0) >= r.x0 - 10 &&
-        (b.left ?? r.x0) <= r.x1 + 10
+        cx >= r.x0 - 10 &&
+        cx <= r.x1 + 10
     )
     if (inside) article.querySelector(`[data-bi="${bi}"]`)?.remove()
   })
@@ -709,14 +718,20 @@ function suppressBlocksInsideTables(blocks: ReflowBlock[]): void {
     if (b.kind === 'table') continue
     if (b.role === 'caption') continue
     if (b.top === undefined) continue
+    // 下边只留 2pt：表格区的区底已经含表体末行（yTop + 字号），表后紧贴的标题/段落
+    // （行距只有五六pt：学位论文 "2.5.4 与后续章节关系" 紧跟表 2-4）不属于表格区。
+    // 公式块没有 left，横向上要按它自己的裁剪矩形与表格矩形相交来判：否则同页另一栏、
+    // 与表格同一高度的公式（表 9 右侧的式 (13)）也被当成表内文字
+    const bx0 = b.left ?? b.rect?.x0
+    const bx1 = b.right ?? b.rect?.x1 ?? b.left
     const inside = tables.some(
       (t) =>
         t.page === b.page &&
         t.rect &&
         b.top! >= t.rect.y0 - 6 &&
-        b.top! <= t.rect.y1 + 6 &&
-        (b.left ?? t.rect.x0) >= t.rect.x0 - 12 &&
-        (b.left ?? t.rect.x0) <= t.rect.x1 + 12
+        b.top! <= t.rect.y1 + 2 &&
+        (bx0 === undefined || bx0 <= t.rect.x1 + 12) &&
+        (bx1 === undefined || bx1 >= t.rect.x0 - 12)
     )
     if (!inside) continue
     // 只有"被图内数字行隔断的句子"才需要把前后段拼回；表格单元格/图内
@@ -832,7 +847,7 @@ async function refineAtomicRects(blocks: ReflowBlock[]): Promise<void> {
             x.top !== undefined &&
             x.top > best!.y0 &&
             x.top < best!.y1 + 460 &&
-            isFigureCaptionStart(x.text)
+            isFigureCaptionBlock(x)
         )
         if (hasFigCap) {
           const mid = (best.y0 + best.y1) / 2
@@ -927,6 +942,11 @@ function showRenderDownTip(): void {
 }
 
 let vectorAttachRunning = false
+
+type RawLine = { x0: number; x1: number; y: number; h: number; text: string }
+/** 当前文档各页的原始文本行（矢量图区推断用，换文档时清空） */
+const rawLinesCache = new Map<number, RawLine[]>()
+let rawLinesDoc: unknown = null
 
 /** 矢量兜底插入的图打上页码与 y 范围：pdf.js 位图管线随后就位时，同一位置的
  *  位图才是正主（更完整、分辨率更高），要撤掉这张区域裁图，否则一张插图出现两次 */
@@ -1026,45 +1046,130 @@ async function attachVectorFigures(): Promise<void> {
   if (!mupdfDocRef || !blocks || mode !== 'reflow') return
   vectorAttachRunning = true
   let inserted = 0
-  for (let p = 1; p <= (doc?.numPages ?? 0); p++) {
+  // 正文字号与正文体型（长段落上的众数）：图区上界只认"字号在正文 0.9～1.6 倍之间、体型与
+  // 正文相同的段落"和标题。图内的文字块要么是插图里排成段落的说明文字（提示词气泡、对话
+  // 记录，字号只有正文的六七成，或换了字体），要么是扫描件 OCR 出来的乱码串（宽、汉字不少，
+  // 字号却是正文的两倍以上）。OCR 文字层的字号逐行抖动（9.0/10.3/10.6 都是正文），
+  // 所以下限留一成余量
+  const fsHist = new Map<number, number>()
+  const fkHist = new Map<string, number>()
+  for (const b of blocks)
+    if (b.kind === 'paragraph' && !b.role && countWords(b.text) >= 20) {
+      if (b.firstFontSize) {
+        const k = Math.round(b.firstFontSize * 2) / 2
+        fsHist.set(k, (fsHist.get(k) ?? 0) + 1)
+      }
+      if (b.fontKind) fkHist.set(b.fontKind, (fkHist.get(b.fontKind) ?? 0) + 1)
+    }
+  const bodyFs = [...fsHist.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0
+  const bodyFk = [...fkHist.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
+  // 调试记录（自动化对比脚本读取 globalThis.__plVec 核对每张图的上界来源）
+  const vecDbg: string[] = []
+  ;(globalThis as { __plVec?: string[] }).__plVec = vecDbg
+  vecDbg.push(`bodyFs=${bodyFs} bodyFk=${bodyFk ?? '-'}`)
+  const fsBody = (b: ReflowBlock): boolean =>
+    !bodyFs ||
+    ((b.firstFontSize ?? bodyFs) >= bodyFs * 0.9 - 0.05 && (b.firstFontSize ?? bodyFs) <= bodyFs * 1.6)
+  // 页面原始文本行（整篇缓存）：图注上方没有正文块时用它估图顶，并识别页眉、跨页段落的尾行
+  if (rawLinesDoc !== mupdfDocRef) {
+    rawLinesCache.clear()
+    rawLinesDoc = mupdfDocRef
+  }
+  const numPages = doc?.numPages ?? 0
+  const pageLines = (pageNo: number): RawLine[] => {
+    const hit = rawLinesCache.get(pageNo)
+    if (hit) return hit
+    const out: RawLine[] = []
+    try {
+      const pg = mupdfDocRef!.loadPage(pageNo - 1) as unknown as {
+        toStructuredText: () => { asJSON: () => string }
+      }
+      const st = JSON.parse(pg.toStructuredText().asJSON())
+      for (const b of st.blocks ?? []) {
+        for (const l of b.lines ?? []) {
+          const text = String(l.text ?? '').replace(/\s+/g, ' ').trim()
+          if (!text || !l.bbox) continue
+          out.push({ x0: l.bbox.x, x1: l.bbox.x + l.bbox.w, y: l.bbox.y, h: l.bbox.h, text })
+        }
+      }
+    } catch {
+      /* 取不到就当这一页没有文字行 */
+    }
+    rawLinesCache.set(pageNo, out)
+    return out
+  }
+  /** 页顶（80pt 内）各文本行出现在多少页上：刊名/短标题/作者行逐页重复，据此认页眉。
+   *  长文档抽样（前 10 页 + 之后每隔几页），页眉逐页相同，抽样足够 */
+  let topTextCount: Map<string, number> | null = null
+  const topTexts = (): Map<string, number> => {
+    if (topTextCount) return topTextCount
+    const m = new Map<string, number>()
+    const step = numPages > 40 ? Math.ceil((numPages - 10) / 30) : 1
+    for (let q = 1; q <= numPages; q++) {
+      if (q > 10 && (q - 10) % step !== 0) continue
+      const seen = new Set<string>()
+      for (const l of pageLines(q)) if (l.y < 80) seen.add(l.text)
+      for (const t of seen) m.set(t, (m.get(t) ?? 0) + 1)
+    }
+    topTextCount = m
+    return m
+  }
+  /** 页眉下沿：页顶的刊名/短标题/作者行在别的页顶也出现过（或完全在 56pt 以上）。
+   *  图注上方整栏都是图内小字时，图区从这里起裁——再往上留白不碍事（裁图按非白像素
+   *  修剪），但页眉那行字不能烤进图里 */
+  const headerBottomOf = (pageNo: number): number => {
+    const top = pageLines(pageNo).filter((l) => l.y < 80)
+    if (top.length === 0) return 0
+    const repeated = (l: RawLine): boolean => (topTexts().get(l.text) ?? 0) >= 2
+    // 页眉是页面最上面一行文字；图顶的标签行即使逐页重复也不在页面第一行
+    const firstY = Math.min(...pageLines(pageNo).map((l) => l.y))
+    let head = top.filter(
+      (l) =>
+        l.y + l.h <= 56 ||
+        (l.y <= firstY + 6 && repeated(l) && countWords(l.text) >= 2 && l.text.length >= 12)
+    )
+    if (head.length === 0) return 0
+    const hy = head.map((l) => l.y)
+    head = top.filter((l) => head.includes(l) || (/^\d{1,4}$/.test(l.text) && hy.some((y) => Math.abs(y - l.y) <= 8)))
+    const hb = Math.max(...head.map((l) => l.y + l.h))
+    const hy0 = Math.min(...head.map((l) => l.y))
+    // 与页眉同一横带上还有别的文字：这一带是版心内容（图顶的标签行），不是页眉
+    const mixed = pageLines(pageNo).some((l) => !head.includes(l) && l.y < hb - 2 && l.y + l.h > hy0)
+    return mixed ? 0 : hb
+  }
+  /** 跨页段落留在 pageNo 页顶的尾行：块属于前面的页，不在本页的块里，但它是图前最后的正文
+   *  （MDPI p14：段落被跨页合并后，按图注固定上探会把这 5 行正文烤进裁图）。
+   *  只认标了跨页的段落块，且整行文字要在块尾——整页的对话记录图里 "Tool Response from …"
+   *  这类套话逐页重复，只认行首十几个字会把上一页图里的块认成本页的正文 */
+  const tailLineOnPage = (b: ReflowBlock, pageNo: number): RawLine | null => {
+    if (b.cross !== 'page' || b.bottom === undefined || b.bottom < 60) return null
+    const tail = b.text.replace(/\s+/g, ' ').slice(-400)
+    return (
+      pageLines(pageNo).find(
+        (l) =>
+          Math.abs(l.y + l.h - b.bottom!) <= 7 &&
+          l.text.length >= 12 &&
+          !(l.y < 80 && (topTexts().get(l.text) ?? 0) >= 2) &&
+          tail.includes(l.text)
+      ) ?? null
+    )
+  }
+  for (let p = 1; p <= numPages; p++) {
     if (readingId === 0) break
     try {
       const mp = mupdfDocRef.loadPage(p - 1) as unknown as { getBounds: () => number[] }
       const bounds = mp.getBounds()
       const vpW = bounds[2] - bounds[0]
-      // 页面文本行缓存：图注上方没有正文块时，用"非正文行"的最高 y 估图顶，
-      // 避免把上一段正文裁进图里（MDPI p14：段落被跨页合并后，图前正文
-      // 已不在 blocks 中，按图注固定上探 320pt 会把 5 行正文烤进裁图）
-      let rawLineCache: Array<{ x0: number; x1: number; y: number; text: string }> | null | undefined
-      const rawLines = (): Array<{ x0: number; x1: number; y: number; text: string }> => {
-        if (rawLineCache !== undefined) return rawLineCache ?? []
-        try {
-          const stObj = (mp as unknown as { toStructuredText: () => { asJSON: () => string } }).toStructuredText()
-          const st = JSON.parse(stObj.asJSON())
-          const out: Array<{ x0: number; x1: number; y: number; text: string }> = []
-          for (const b of st.blocks ?? []) {
-            for (const l of b.lines ?? []) {
-              const text = String(l.text ?? '').replace(/\s+/g, ' ').trim()
-              if (!text || !l.bbox) continue
-              out.push({ x0: l.bbox.x, x1: l.bbox.x + l.bbox.w, y: l.bbox.y, text })
-            }
-          }
-          rawLineCache = out
-          return out
-        } catch {
-          rawLineCache = null
-          return []
-        }
-      }
-      const figureTopBoundary = (capTop: number): number | null => {
-        const lines = rawLines().filter(
-          (l) => l.y >= capTop - 360 && l.y <= capTop - 2 && l.y >= 80
-        )
+      const rawLines = (): RawLine[] => pageLines(p)
+      const figureTopBoundary = (capTop: number, col = 0): number | null => {
+        const lines = rawLines()
+          .filter((l) => l.y >= capTop - 360 && l.y <= capTop - 2 && l.y >= 80)
+          // 栏内的图：只看本栏的行
+          .filter((l) => (col < 0 ? l.x1 <= gutter + 12 : col > 0 ? l.x0 >= gutter - 12 : true))
         if (lines.length === 0) return null
-        const prose = lines.filter((l) => {
-          const words = l.text.split(/\s+/).filter(Boolean).length
-          return l.x1 - l.x0 >= vpW * 0.5 && words >= 6
-        })
+        // 双栏页上栏宽的正文行就是正文（通栏图上方两栏的末段、栏内图上方本栏的末段）
+        const wide = twoCol ? vpW * 0.2 : vpW * 0.5
+        const prose = lines.filter((l) => l.x1 - l.x0 >= wide && countWords(l.text) >= 6)
         if (prose.length > 0) {
           // 正文段落的最后一行之后：把紧跟其后的短尾行（"is domain invariant."）
           // 也算进正文，避免把段落尾巴裁进图里
@@ -1074,8 +1179,8 @@ async function attachVectorFigures(): Promise<void> {
               (l) =>
                 l.y >= bottom - 2 &&
                 l.y <= bottom + 6 &&
-                l.x1 - l.x0 < vpW * 0.5 &&
-                l.x0 < vpW * 0.35
+                l.x1 - l.x0 < wide &&
+                (col > 0 ? l.x0 < gutter + vpW * 0.15 : l.x0 < vpW * 0.35)
             )
             if (!tail) break
             bottom = tail.y + 13
@@ -1091,6 +1196,43 @@ async function attachVectorFigures(): Promise<void> {
         return Number.isFinite(top) ? top - 10 : null
       }
       const pageBlocks = blocks.filter((b) => b.page === p && b.top !== undefined)
+      // 双栏页：图注在某一栏里时，上界/左右界只看同一栏。此前"正文块 ≥ 半页宽"的判据在
+      // 双栏里永远不成立，上界退到"图注上方 360pt 内最高的行"——同栏的正文、邻栏的正文
+      // 一起裁进图里，左右界也可能被邻栏的块撑到整页宽（扫描件没有位图兜底，整篇都这样）
+      const mid = vpW / 2
+      const bodyLines = rawLines().filter((l) => l.y > 60 && l.y < bounds[3] - bounds[1] - 50)
+      const lHalf = bodyLines.filter((l) => (l.x0 + l.x1) / 2 < mid)
+      const rHalf = bodyLines.filter((l) => (l.x0 + l.x1) / 2 > mid)
+      const crossing = bodyLines.filter((l) => l.x0 < mid - 30 && l.x1 > mid + 30).length
+      const twoCol =
+        bodyLines.length >= 12 &&
+        crossing <= bodyLines.length * 0.2 &&
+        lHalf.length >= 4 &&
+        rHalf.length >= 4
+      // 栏缝：左栏行右缘的众数与右栏行左缘的众数的中点（两栏不等宽时栏缝不在页面中线上）
+      const modeOf = (vals: number[]): number => {
+        const hist = new Map<number, number>()
+        for (const v of vals) {
+          const k = Math.round(v / 3)
+          hist.set(k, (hist.get(k) ?? 0) + 1)
+        }
+        const best = [...hist.entries()].sort((a, b) => b[1] - a[1])[0]
+        return best && best[1] >= 3 ? best[0] * 3 : 0
+      }
+      const gl = twoCol
+        ? modeOf(lHalf.map((l) => l.x1).filter((x) => x > mid - vpW * 0.12 && x <= mid + 10))
+        : 0
+      const gr = twoCol
+        ? modeOf(rHalf.map((l) => l.x0).filter((x) => x < mid + vpW * 0.12 && x >= mid - 10))
+        : 0
+      const gutter = gl > 0 && gr > 0 && gr >= gl - 6 ? (gl + gr) / 2 : mid
+      /** 块所在的栏：-1 左栏、1 右栏、0 通栏（或本页不是双栏） */
+      const colOf = (b: ReflowBlock): number => {
+        if (!twoCol) return 0
+        if ((b.right ?? 0) <= gutter + 12) return -1
+        if ((b.left ?? vpW) >= gutter - 12) return 1
+        return 0
+      }
       const regions: Array<{
         x0: number
         y0: number
@@ -1100,62 +1242,150 @@ async function attachVectorFigures(): Promise<void> {
         cap: ReflowBlock
       }> = []
       for (const cap of pageBlocks) {
-        if (!isFigureCaptionStart(cap.text) || cap.top === undefined) continue
+        if (!isFigureCaptionBlock(cap) || cap.top === undefined) continue
+        const col = colOf(cap)
+        // 同栏（或通栏）的块才与本图相干
+        const side = (b: ReflowBlock): boolean => col === 0 || colOf(b) === 0 || colOf(b) === col
         const prev = pageBlocks
-          .filter((b) => b !== cap && b.top !== undefined && b.top < cap.top! - 2 && b.kind !== 'image')
+          .filter(
+            (b) => b !== cap && b.top !== undefined && b.top < cap.top! - 2 && b.kind !== 'image' && side(b)
+          )
           .sort((a, b) => (b.top ?? 0) - (a.top ?? 0))[0]
         const bodyLike = pageBlocks.filter(
           (b) =>
             (b.kind === 'paragraph' || b.kind === 'heading') &&
+            (b.kind === 'heading' || (fsBody(b) && (!!b.role || !bodyFk || !b.fontKind || b.fontKind === bodyFk))) &&
             b.top !== undefined &&
             b.bottom !== undefined &&
             b.right !== undefined &&
             b.left !== undefined &&
             b.top < cap.top! - 2 &&
-            b.text.trim().split(/\s+/).filter(Boolean).length >= 6 &&
-            b.right - b.left >= vpW * 0.5
+            side(b) &&
+            // 汉字计词：中文正文整行没有空格，按空白切只有一两个"词"
+            countWords(b.text) >= 6 &&
+            b.right - b.left >= vpW * (twoCol ? 0.2 : 0.5)
         )
         const prevBody = bodyLike.sort((a, b) => (b.top ?? 0) - (a.top ?? 0))[0]
-        // 上一张图的图注（MDPI p12：Figure 7 与 Figure 8 上下叠放）：
-        // 它是本图区的上边界，但不属于图内标签，不能用 prev（可能是图内文字）
-        const prevCaption = pageBlocks
+        // 上一张图/表的题名（MDPI p12：Figure 7 与 Figure 8 上下叠放）：它是本图区的上边界，
+        // 但不属于图内标签，不能用 prev（可能是图内文字）。同号的子图题名（"Fig. 3(a) …"）
+        // 是本图的一部分，不算
+        const capNo = (t: string): string =>
+          (/^\s*(?:fig(?:ure)?\.?|tab[a-z]{0,3}\.?|algorithm|图|表)\s*([A-Z]?\d{1,3}(?:\.\d+)?|[IVXLC]{1,6})/i.exec(t)?.[1] ?? '').toUpperCase()
+        const capAbove = pageBlocks
           .filter(
             (b) =>
               b !== cap &&
               b.top !== undefined &&
               b.bottom !== undefined &&
               b.top < cap.top! - 2 &&
-              isCaptionText(b.text)
+              side(b) &&
+              isCaptionText(b.text) &&
+              capNo(b.text) !== capNo(cap.text)
           )
-          .sort((a, b) => (b.top ?? 0) - (a.top ?? 0))[0]
+          .sort((a, b) => (b.bottom ?? 0) - (a.bottom ?? 0))[0]
         const tableAbove = pageBlocks
           .filter(
             (b) =>
-              b.kind === 'table' && b.rect && b.top !== undefined && b.top < cap.top! &&
-              cap.top! - b.rect.y1 < 420
+              b.kind === 'table' &&
+              b.rect &&
+              b.top !== undefined &&
+              b.top < cap.top! &&
+              cap.top! - b.rect.y1 < 420 &&
+              (col === 0 ||
+                (b.rect.x0 + b.rect.x1) / 2 < gutter === (col < 0) ||
+                (b.rect.x0 < gutter - 12 && b.rect.x1 > gutter + 12))
           )
           .sort((a, b) => (b.rect?.y1 ?? 0) - (a.rect?.y1 ?? 0))[0]
+        // 前言区的窄块（作者单位表、通信作者行）宽度不到半栏，进不了 bodyLike，但它们是图区
+        // 上界：首页右半栏的插图上方就是它们
+        const prevFront = pageBlocks
+          .filter(
+            (b) =>
+              (b.role === 'authors' || b.role === 'affiliation' || b.role === 'abstract') &&
+              b.bottom !== undefined &&
+              b.top! < cap.top! - 2 &&
+              side(b) &&
+              fsBody(b)
+          )
+          .sort((a, b) => (b.bottom ?? 0) - (a.bottom ?? 0))[0]
+        // 跨页段落留在本页顶部的尾行（块属于前面的页，不在 pageBlocks 里）
+        let tailAbove: ReflowBlock | undefined
+        for (const b of blocks) {
+          if (
+            b.page >= p ||
+            b.page < p - 2 ||
+            b.kind !== 'paragraph' ||
+            b.bottom === undefined ||
+            b.bottom <= 60 ||
+            b.bottom >= cap.top! - 2
+          )
+            continue
+          const tl = tailLineOnPage(b, p)
+          if (!tl) continue
+          const lc = tl.x1 <= gutter + 12 ? -1 : tl.x0 >= gutter - 12 ? 1 : 0
+          if (twoCol && col !== 0 && lc !== 0 && lc !== col) continue
+          if (!tailAbove || (b.bottom ?? 0) > (tailAbove.bottom ?? 0)) tailAbove = b
+        }
         let y0: number
-        if (prevBody || tableAbove) {
-          y0 = Math.max(0, Math.max(prevBody?.bottom ?? 0, tableAbove?.rect?.y1 ?? 0) + 2)
-        } else if (prevCaption) {
-          y0 = Math.max(0, (prevCaption.bottom ?? (prevCaption.top ?? 0) + 12) + 4)
+        let src: string
+        if (prevBody || tableAbove || capAbove || prevFront || tailAbove) {
+          y0 = Math.max(
+            0,
+            (prevBody?.bottom ?? 0) + 2,
+            (tableAbove?.rect?.y1 ?? 0) + 2,
+            (capAbove?.bottom ?? 0) + 4,
+            (prevFront?.bottom ?? 0) + 2,
+            (tailAbove?.bottom ?? 0) + 2
+          )
+          src = prevBody ? 'body' : tableAbove ? 'table' : capAbove ? 'cap' : prevFront ? 'front' : 'tail'
         } else {
-          // 无正文/图注可依：正文尾行之后或图注上方最高非页眉行
-          const boundary = figureTopBoundary(cap.top)
-          y0 = Math.max(70, boundary !== null ? boundary : cap.top - 200)
+          // 图注上方有没有正文字号的文字（含公式）：有——图内标签与正文同字号时只能退到
+          // 原始行；没有——这一栏图注上方整栏都是图内小字（整页的对话记录图），图区从页眉
+          // 下沿起裁
+          const bodySizeAbove = pageBlocks.some(
+            (b) =>
+              b !== cap &&
+              b.top! < cap.top! - 2 &&
+              side(b) &&
+              fsBody(b) &&
+              (b.kind === 'formula' || ((b.kind === 'paragraph' || b.kind === 'heading') && b.role !== 'caption'))
+          )
+          if (!bodySizeAbove) {
+            const hb = headerBottomOf(p)
+            y0 = hb > 0 ? hb + 4 : 24
+            src = 'top'
+          } else {
+            // 无正文/图注可依：正文尾行之后或图注上方最高非页眉行
+            const boundary = figureTopBoundary(cap.top, col)
+            y0 = Math.max(70, boundary !== null ? boundary : cap.top - 200)
+            src = 'raw'
+          }
         }
         const y1 = cap.top - 4
+        vecDbg.push(
+          `p${p} cap@${cap.top.toFixed(0)} col=${col} twoCol=${twoCol ? 1 : 0} gutter=${gutter.toFixed(0)} y0=${y0.toFixed(1)} src=${src}${y1 - y0 < 40 ? ' SKIP' : ''}`
+        )
         if (y1 - y0 < 40) continue
-        const left = Math.min(prev?.left ?? cap.left ?? 30, cap.left ?? 30)
-        const right = Math.max(prev?.right ?? left + 300, cap.right ?? cap.left ?? left + 300)
+        let left = Math.min(prev?.left ?? cap.left ?? 30, cap.left ?? 30)
+        let right = Math.max(prev?.right ?? left + 300, cap.right ?? left + 300)
+        // 栏内的图：左右界取本栏文字的实际范围（图注常比图窄得多）；
+        // 双栏页上的通栏图：取整页文字的实际范围（居中的通栏图注比图窄得多）
+        if (twoCol) {
+          const cl = rawLines().filter(
+            (l) => col === 0 || (col < 0 ? l.x1 <= gutter + 12 : l.x0 >= gutter - 12)
+          )
+          if (cl.length > 0) {
+            left = Math.min(left, Math.min(...cl.map((l) => l.x0)))
+            right = Math.max(right, Math.max(...cl.map((l) => l.x1)))
+          }
+        }
         // 图注宽度通常窄于图体（Fig.7 图注 284pt、图体 430pt）：左右各
         // 放宽图注宽度的 28%，让坐标轴/色标进入裁图；cropMupdfRegion 会
         // 再按非白像素修剪，不会把版心外的空白留下
         const capW = Math.max(80, right - left)
-        const padX = Math.max(48, capW * 0.28)
-        const rx0 = Math.max(20, left - padX)
-        const rx1 = Math.min(vpW - 12, right + padX)
+        const padX = twoCol ? 6 : Math.max(48, capW * 0.28)
+        const rx0 = col > 0 ? Math.max(gutter - 6, left - padX) : Math.max(20, left - padX)
+        const rx1 = col < 0 ? Math.min(gutter + 6, right + padX) : Math.min(vpW - 12, right + padX)
         regions.push({ x0: rx0, y0, x1: rx1, y1, capBi: blocks.indexOf(cap), cap })
       }
       if (regions.length > 0) removeTextBlocksInRegions(p, regions)
@@ -1168,15 +1398,16 @@ async function attachVectorFigures(): Promise<void> {
         if (!cap || !insertFigureAtCaption(cap, url, ratio, mark)) insertFigure(p, reg.y0, url, ratio, mark)
         inserted++
       }
-      // 图注在页顶、图在上一页底部的跨页浮动体
+      // 图注在页顶、图在上一页底部的跨页浮动体（图已在本页图注上方裁到的，不算）
       if (p > 1) {
         const topCaps = (blocks ?? []).filter(
           (b) =>
             b.page === p &&
             b.top !== undefined &&
             b.top < 260 &&
+            !regions.some((r) => r.cap === b) &&
             b.kind === 'paragraph' &&
-            isFigureCaptionStart(b.text)
+            isFigureCaptionBlock(b)
         )
         if (topCaps.length > 0) {
           // 图注在页顶时，图常在注下方（caption-above-figure 版式）
@@ -1253,6 +1484,17 @@ async function attachImages(): Promise<void> {
     return
   }
   let inserted = 0
+  // 正文字号：长段落（≥20 词）上 firstFontSize 的众数。图内文字的字号只有正文的六七成，
+  // 或是正文的两倍以上，据此把栏里的正文和整页的图内说明文字分开
+  const fsHist = new Map<number, number>()
+  for (const b of blocks ?? [])
+    if (b.kind === 'paragraph' && !b.role && countWords(b.text) >= 20 && b.firstFontSize) {
+      const k = Math.round(b.firstFontSize * 2) / 2
+      fsHist.set(k, (fsHist.get(k) ?? 0) + 1)
+    }
+  const bodyFs = [...fsHist.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0
+  const fsBody = (b: ReflowBlock): boolean =>
+    !bodyFs || ((b.firstFontSize ?? bodyFs) >= bodyFs * 0.9 - 0.05 && (b.firstFontSize ?? bodyFs) <= bodyFs * 1.6)
   for (let p = 1; p <= doc.numPages; p++) {
     if (readingId === 0) return
     try {
@@ -1268,12 +1510,37 @@ async function attachImages(): Promise<void> {
         mask?: Array<{ x0: number; y0: number; x1: number; y1: number }>
       }> = []
       for (const cap of pageBlocks) {
-        if (!isFigureCaptionStart(cap.text)) continue
+        if (!isFigureCaptionBlock(cap)) continue
         if (cap.top === undefined) continue
+        // 与图注横向重叠的块才跟这张图相干：图注在左栏时，页面上它上方最近的块常在右栏，
+        // 按它取左右界会把图区撑到整页宽，随后右栏这一段正文被当图内文字删掉
+        const capL = cap.left
+        const capR = cap.right
+        const sameSide = (b: { left?: number; right?: number }): boolean =>
+          capL === undefined || capR === undefined || b.left === undefined || b.right === undefined
+            ? true
+            : b.right > capL - 12 && b.left < capR + 12
         const prev = pageBlocks
-          .filter((b) => b !== cap && b.top !== undefined && b.top < cap.top! - 2 && b.kind !== 'image')
+          .filter((b) => b !== cap && b.top !== undefined && b.top < cap.top! - 2 && b.kind !== 'image' && sameSide(b))
           .sort((a, b) => (b.top ?? 0) - (a.top ?? 0))[0]
         if (!prev || prev.kind === 'formula') continue
+        // 多栏版面：图注上方有"正文字号、≥40 词、宽度不到页宽 45%"的段落——这只能是某一栏里的
+        // 正文（图里的说明文字没有这么长，字号也和正文不同）。"半栏"在这种版面里只有四分之一页宽，
+        // 按正文行宽 ≥ 页宽两成算（与矢量兜底同一口径）。此前双栏页上永远找不到"半页宽"的正文，
+        // 图区上界退到"图注上方 380pt"，图上方整栏的正文被当图内文字删掉
+        const colLayout = pageBlocks.some(
+          (b) =>
+            b.kind === 'paragraph' &&
+            b.top !== undefined &&
+            b.top < cap.top! - 2 &&
+            sameSide(b) &&
+            b.left !== undefined &&
+            b.right !== undefined &&
+            b.right - b.left < vp.width * 0.45 &&
+            countWords(b.text) >= 40 &&
+            fsBody(b)
+        )
+        const bodyHalf = colLayout ? vp.width * 0.2 : vp.width * 0.5
         // 图注上方找最后一段"正文"（≥6 词、宽度≥半栏）作为图区上界；
         // 图内标签通常词少/窄，不参与，避免把图本身裁掉
         const bodyLike = pageBlocks.filter(
@@ -1284,8 +1551,10 @@ async function attachImages(): Promise<void> {
             b.right !== undefined &&
             b.left !== undefined &&
             b.top < cap.top! - 2 &&
+            sameSide(b) &&
+            (!colLayout || b.kind === 'heading' || fsBody(b)) &&
             (b.text.trim().split(/\s+/).filter(Boolean).length >= 6) &&
-            b.right - b.left >= vp.width * 0.5
+            b.right - b.left >= bodyHalf
         )
         const prevBody = bodyLike.sort((a, b) => (b.top ?? 0) - (a.top ?? 0))[0]
         // 图注上方若先有表格（Table 3 + Figure 9 这种），从表格底部开始裁，
@@ -1297,7 +1566,8 @@ async function attachImages(): Promise<void> {
               b.rect &&
               b.top !== undefined &&
               b.top < cap.top! &&
-              cap.top! - b.rect.y1 < 420
+              cap.top! - b.rect.y1 < 420 &&
+              (capL === undefined || capR === undefined || (b.rect.x1 > capL - 12 && b.rect.x0 < capR + 12))
           )
           .sort((a, b) => (b.rect?.y1 ?? 0) - (a.rect?.y1 ?? 0))[0]
         const baseY = prevBody?.bottom ?? 0
@@ -1420,14 +1690,23 @@ async function attachTables(): Promise<void> {
       const w = Math.min(canvas.width - x, Math.ceil((b.rect.x1 - b.rect.x0 + pad * 2) * scale))
       const h = Math.min(canvas.height - y, Math.ceil((b.rect.y1 - b.rect.y0 + pad * 2) * scale))
       if (w < 20 || h < 20) continue
+      // 整页横排的表（原文转 90° 排版）：裁图转正后再显示
+      const rot = b.rotate === 90 || b.rotate === -90 ? b.rotate : 0
       const out = document.createElement('canvas')
-      out.width = w
-      out.height = h
+      out.width = rot ? h : w
+      out.height = rot ? w : h
       const octx = out.getContext('2d')
       if (!octx) continue
       octx.fillStyle = '#fff'
       octx.fillRect(0, 0, out.width, out.height)
-      octx.drawImage(canvas, x, y, w, h, 0, 0, out.width, out.height)
+      if (rot === 90) {
+        octx.translate(out.width, 0)
+        octx.rotate(Math.PI / 2)
+      } else if (rot === -90) {
+        octx.translate(0, out.height)
+        octx.rotate(-Math.PI / 2)
+      }
+      octx.drawImage(canvas, x, y, w, h, 0, 0, w, h)
       const img = document.createElement('img')
       img.src = out.toDataURL('image/jpeg', 0.92)
       img.style.maxWidth = '100%'
