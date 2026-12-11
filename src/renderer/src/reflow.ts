@@ -810,6 +810,19 @@ export function orderLines(lines: Line[], pageWidth: number, pageHeight?: number
   const rightP = right.filter(prose).length
   const spanP = realSpanning.filter(prose).length
   const colP = leftP + rightP
+  // 中文版面的正文行按空格分词没有"词"，prose 数不到它们：双语图注的英文行
+  // （"Fig．7 Bearing fault simulation test bench"）一旦落进某一栏，就成了全页唯一的
+  // "正文行"，判据以为只有那一栏有正文，整页退回单栏、两栏逐行交错（0e013cf8 第 8 页）。
+  // 汉字够多的宽行也算正文，但只用来放行"两侧都得有正文行"，不参与 colP 与 spanP 的比较
+  const cjkProse = (l: Line): boolean =>
+    (l.text.match(/[\u3400-\u4dbf\u4e00-\u9fff]/g) ?? []).length >= 12 && l.x1 - l.x0 >= pageWidth * 0.22
+  const leftC = left.filter(cjkProse).length
+  const rightC = right.filter(cjkProse).length
+  const bothSidesProse =
+    colP === 0 ||
+    (leftP >= 2 && rightP >= 2) ||
+    (leftP >= 1 && rightP >= 1 && colP >= 4) ||
+    (leftC >= 2 && rightC >= 2 && colP <= 4)
   const twoColumn =
     (left.length >= 3 &&
       right.length >= 3 &&
@@ -817,7 +830,7 @@ export function orderLines(lines: Line[], pageWidth: number, pageHeight?: number
       colP >= spanP &&
       // 有正文行时两侧都得有正文行；整页一行正文都没有（纯图表/短行）时
       // 退回按行数判
-      (colP === 0 || (leftP >= 2 && rightP >= 2) || (leftP >= 1 && rightP >= 1 && colP >= 4))) ||
+      bothSidesProse) ||
     // 版面被通栏表格占满、页底只剩几行分栏排的正文（Elsevier："Data availability"
     // 与 "References" 同 y 各占一栏，左 2 行右 4 行）：行数不够上面的阈值，但两侧
     // 各有正文行、没有通栏正文，仍是双栏。首页另有混合版式逻辑，不在此列
@@ -1363,6 +1376,17 @@ export function mergeVisualLines(lines: Line[], bodySize: number): void {
       const near = (x: Line): boolean => {
         // 页边竖排标签（"Indexed by:"）的行顶可能恰好与标题行相同：旋转方向不同的行不是同一视觉行
         if (!!l.rot !== !!x.rot) return false
+        // 扫描件的隐形 OCR 文字层里，图表标签与题名是两条行，基线还上下差着半个字高
+        // （"Fig．2" 与 "The two-stage …"）：标签在左、横向间距 3.5 字高以内，按同一条
+        // 视觉行处理。邻栏的正文离得远（栏宽减去标签宽度），不会凑上来
+        if (
+          (isBareCaptionLabel(l.text) || isBareCaptionLabel(x.text)) &&
+          Math.abs(l.yTop - x.yTop) <= Math.max(l.fontSize, x.fontSize) * 0.7
+        ) {
+          const [lt, rt] = l.x0 <= x.x0 ? [l, x] : [x, l]
+          const gap = rt.x0 - lt.x1
+          if (isBareCaptionLabel(lt.text) && gap >= -1 && gap <= Math.max(l.fontSize, x.fontSize) * 3.5) return true
+        }
         if (l.base === undefined || x.base === undefined) {
           return (
             Math.abs(l.yTop - x.yTop) <= 2.5 ||
@@ -1588,12 +1612,10 @@ export function mergeVisualLines(lines: Line[], bodySize: number): void {
           !l.eqNumbered &&
           l.charMathRatio < 0.1
         const gp = group.filter((l) => !l.skip).sort((a, b) => a.x0 - b.x0)
-        // 图表标签与图表题名同基线分行（"Table 3" + "Performance under…"、
-        // "Fig. 3" + "Architecture of…"）：Elsevier 常把粗体标签与题名排成两段
-        const bareLabel = (l: Line): boolean =>
-          /^(?:table|tab\.|fig\.|figure|algorithm|图|表)\s*(?:[IVXLC]{1,6}|\d+)[.:：]?$/i.test(
-            l.text.trim()
-          )
+        // 图表标签与图表题名同基线分行（"Table 3" + "Performance under…"、"Fig. 3" +
+        // "Architecture of…"）：Elsevier 常把粗体标签与题名排成两段。中文期刊的 OCR 文字层里
+        // 点号是全角的（"Fig．2"）
+        const bareLabel = (l: Line): boolean => isBareCaptionLabel(l.text)
         // 相邻两条片段按"栏内间隔 ≤2.5 字高"成组：编号 + 标题文字必须独占一组
         //（表格行通常 ≥3 个单元格，不能跨单元格合并），但同基线另一栏的正文
         // 不算在内——CVPR 的 "4" + "Experiments" 与右栏 "performance." 同 y，
@@ -6382,7 +6404,10 @@ function mergeOrphanFragments(blocks: ReflowBlock[]): void {
       x.top !== undefined &&
       b.top !== undefined &&
       Math.abs(b.top - x.top) <= limit
-    if (prev && prev.kind !== 'image' && closeTo(prev)) {
+    // 不并进图表题名：题名后面紧跟的短行是上一段在换栏处的尾行（"特征通道数日=3．"）
+    const capLike = (x: ReflowBlock | undefined): boolean =>
+      !!x && x.kind === 'paragraph' && isCaptionText(x.text)
+    if (prev && prev.kind !== 'image' && !capLike(prev) && closeTo(prev)) {
       prev.text = `${prev.text} ${b.text}`.replace(/\s+/g, ' ').trim()
       if (b.html) prev.html = `${prev.html ?? ''} ${b.html}`.trim()
       blocks.splice(i, 1)
@@ -6617,12 +6642,14 @@ function mergeFormulaLines(blocks: ReflowBlock[], bodySize: number): void {
         continue
       }
       // 碎片段：短、无角色、与公式 y 重叠、x 在公式附近 → 仅扩 rect，不保留文本
-      // 带级别的章节标题与独立标签（"Abstract"、"Keywords"）不是公式碎片，不能吸走
+      // 带级别的章节标题与独立标签（"Abstract"、"Keywords"）不是公式碎片，不能吸走；
+      // 图表题名也不是（扫描件的图注紧跟在图内 OCR 乱码凑成的"公式"后面）
       if (
         (b.kind === 'paragraph' || b.kind === 'heading') &&
         !b.role &&
         b.text.trim().length <= 20 &&
         b.text.trim().length > 0 &&
+        !isCaptionText(b.text) &&
         !(b.kind === 'heading' && (b.level !== undefined || PAGE_ONE_LABEL_RE.test(b.text.trim())))
       ) {
         const x: number = b.left ?? a.rect.x0
@@ -6702,6 +6729,7 @@ function mergeFormulaClusters(blocks: ReflowBlock[], bodySize: number): void {
       !b.role &&
       b.text.length <= 40 &&
       !isSectionHeadingText(b.text) &&
+      !isCaptionText(b.text) &&
       !/[.!?:;]$/.test(b.text.trim())
     ) {
       a.text = `${a.text} ${b.text}`.replace(/\s+/g, ' ').trim()
@@ -6875,11 +6903,13 @@ function isLotEntry(text: string): boolean {
  *  带字母的写法排在最前：否则 "Table C.1" 会被当成罗马数字 "C" 加上余文 */
 const CAP_NUM_SRC =
   '(?:[A-Z]{1,2}\\.?\\d{1,3}(?:\\.\\d{1,3})?|[IVXLC]{1,6}|\\d+(?:[-‐‑–—]\\d+)?)'
-const FIG_CAP_RE = new RegExp(`^\\s*(?:fig(?:ure)?\\.?|图)\\s*${CAP_NUM_SRC}\\b`, 'i')
-const TAB_CAP_RE = new RegExp(`^\\s*(?:table|表)\\s*${CAP_NUM_SRC}\\b`, 'i')
+// 点号兼容全角：中文期刊（及其 OCR 文字层）里写成 "Fig．2"、"Table．1"；扫描件的 OCR 会把
+// "Fig" 认成 "Flg"、"F1g"（带点号时才认，免得误收普通词）
+const FIG_CAP_RE = new RegExp(`^\\s*(?:fig(?:ure)?[.．]?|f[il1]g[.．]|图)\\s*${CAP_NUM_SRC}\\b`, 'i')
+const TAB_CAP_RE = new RegExp(`^\\s*(?:table[.．]?|表)\\s*${CAP_NUM_SRC}\\b`, 'i')
 /** 中文期刊双语题名的英文行（"Table 2 Structural parameter design"）；扫描件的 OCR 会把
  *  Table 认成 "Tablc"、"Tabie"，只要以 tab 起头、后接编号即可 */
-const EN_TABLE_CAPTION_RE = new RegExp(`^\\s*tab[a-z]{0,3}\\.?\\s*${CAP_NUM_SRC}(?![A-Za-z])`, 'i')
+const EN_TABLE_CAPTION_RE = new RegExp(`^\\s*tab[a-z]{0,3}[.．]?\\s*${CAP_NUM_SRC}(?![A-Za-z])`, 'i')
 /** 编号后紧跟子图标号 "（g）"/"(g)" 时把标号摘掉再判题名：正文里的引用
  *  "图10(g)中，所提方法…" 摘掉后以方位词/动词起头且成句带逗号，不是图注；
  *  子图题名 "图10(g) 故障细节" 摘掉后是题名 */
@@ -6915,6 +6945,13 @@ function isAlgorithmCaptionStart(text: string): boolean {
 }
 export function isCaptionText(text: string): boolean {
   return isFigureCaptionStart(text) || isTableCaptionStart(text) || isAlgorithmCaptionStart(text)
+}
+/** 整条行只有图表标签："Fig. 3"、"TABLE II"、"Fig．2"（全角点）、"Flg．3"（OCR 认错的
+ *  "Fig"）、"图2" */
+export function isBareCaptionLabel(text: string): boolean {
+  return /^(?:table|tab[.．]?|fig[.．]?|f[il1]g[.．]|figure|algorithm|图|表)\s*(?:[IVXLC]{1,6}|\d{1,3})[.:：．]?$/i.test(
+    text.trim()
+  )
 }
 
 const TABLE_CAPTION_RE = TAB_CAP_RE
@@ -9397,7 +9434,7 @@ function markCaptions(blocks: ReflowBlock[]): void {
 }
 
 const CJK_CAP_NUM_RE = /^\s*(图|表)\s*(\d{1,3})(?:[-‐–—]\d{1,3})?/
-const LAT_CAP_NUM_RE = /^\s*(fig(?:ure)?\.?|table)\s*(\d{1,3})(?:[-‐–—]\d{1,3})?/i
+const LAT_CAP_NUM_RE = /^\s*(fig(?:ure)?[.．]?|f[il1]g[.．]|table[.．]?)\s*(\d{1,3})(?:[-‐–—]\d{1,3})?/i
 /** 中文期刊的双语图注/表注（"图1 多源域到单目标域的域泛化" 下一行 "Fig.1 Domain
  *  generalization…"）是一段题名的中英两行，并成一块。表注在表格块上时（表格块自带
  *  英文表题），把上方单独成段的中文表题并进表格块的题名。条件：同页、上下紧邻、同号、
@@ -9414,7 +9451,7 @@ function mergeBilingualCaptions(blocks: ReflowBlock[]): void {
     if (b.kind === 'paragraph' && b.role && b.role !== 'caption') continue
     if (a.page !== b.page || a.top === undefined || b.top === undefined) continue
     const aIsFig = ma[1] === '图'
-    const bIsFig = /^fig/i.test(mb[1])
+    const bIsFig = /^f[il1]g/i.test(mb[1])
     if (aIsFig !== bIsFig || Number(ma[2]) !== Number(mb[2])) continue
     // b 是不是 a 的下一行：a 的底到 b 的顶 ≤1.6 个题名字高
     const fs = Math.max(a.firstFontSize ?? 8, b.firstFontSize ?? 8, 6)

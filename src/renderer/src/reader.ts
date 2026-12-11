@@ -1270,7 +1270,7 @@ async function attachVectorFigures(): Promise<void> {
         // 但不属于图内标签，不能用 prev（可能是图内文字）。同号的子图题名（"Fig. 3(a) …"）
         // 是本图的一部分，不算
         const capNo = (t: string): string =>
-          (/^\s*(?:fig(?:ure)?\.?|tab[a-z]{0,3}\.?|algorithm|图|表)\s*([A-Z]?\d{1,3}(?:\.\d+)?|[IVXLC]{1,6})/i.exec(t)?.[1] ?? '').toUpperCase()
+          (/^\s*(?:fig(?:ure)?[.．]?|tab[a-z]{0,3}[.．]?|algorithm|图|表)\s*([A-Z]?\d{1,3}(?:\.\d+)?|[IVXLC]{1,6})/i.exec(t)?.[1] ?? '').toUpperCase()
         const capAbove = pageBlocks
           .filter(
             (b) =>
@@ -1542,7 +1542,10 @@ async function attachImages(): Promise<void> {
         )
         const bodyHalf = colLayout ? vp.width * 0.2 : vp.width * 0.5
         // 图注上方找最后一段"正文"（≥6 词、宽度≥半栏）作为图区上界；
-        // 图内标签通常词少/窄，不参与，避免把图本身裁掉
+        // 图内标签通常词少/窄，不参与，避免把图本身裁掉。
+        // 词数按汉字计（与矢量兜底同一口径）：中文正文整行没有空格，按空白切只有一两个"词"，
+        // 整栏正文都不算正文，图区上界退到"图注上方 380pt"，图上方的正文被当图内文字删掉
+        // （0e013cf8 第 5 页：图4 上方右栏的标题和三行正文）
         const bodyLike = pageBlocks.filter(
           (b) =>
             (b.kind === 'paragraph' || b.kind === 'heading') &&
@@ -1553,7 +1556,7 @@ async function attachImages(): Promise<void> {
             b.top < cap.top! - 2 &&
             sameSide(b) &&
             (!colLayout || b.kind === 'heading' || fsBody(b)) &&
-            (b.text.trim().split(/\s+/).filter(Boolean).length >= 6) &&
+            countWords(b.text) >= 6 &&
             b.right - b.left >= bodyHalf
         )
         const prevBody = bodyLike.sort((a, b) => (b.top ?? 0) - (a.top ?? 0))[0]
