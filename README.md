@@ -11,7 +11,8 @@
   - 文本抽取 → 行重建（基线聚类 + 栏间距水平切分）→ 双栏检测与阅读顺序 →
     段落合并（段距/缩进/字号变化）→ 标题识别（字号阈值）→ 页眉页脚/页码过滤 → 连字符合并
   - 字号调节（A−/A＋）、页码分隔标记、滚动自动同步页码与进度
-  - 无文字层（扫描件）自动回退原版模式并提示
+  - **扫描件文字识别**：整页是一张图的 PDF（含"图上盖一层隐形 OCR 文字"的旧期刊扫描件）
+    打开时自动做文字识别，排版建立在识别结果上，见下文"扫描件文字识别"
 - 阅读进度记忆（双模式共用，重开自动定位）
 - 移出书架（含本地文件清理）
 
@@ -26,6 +27,28 @@
 - **图表灯箱**：公式 / 表格 / 插图点击放大，再点切原始像素
 - 随包字体许可见 `docs/fonts-LICENSE.md`
 
+## 扫描件文字识别
+
+适用两类 PDF：整页一张图、上面盖着一层隐形 OCR 文字的（知网、万方下载的老期刊常见——那层
+文字的英文常是错的，"fault" 读成 "falllt"），以及干脆没有文字层的纯扫描件。
+
+- **怎么触发**：打开文献时逐页看构成，整份里 ≥60% 的页是"一张图盖住页面"才算扫描件，
+  其中文字隐形或没有文字的页才做识别。正常的矢量 PDF 不会被卷进来。
+- **识别什么**：在页面图上自己做检测（找出每行文字）和识别两步，PDF 自带的那层文字不用
+  ——它的行框也常是偏的。竖排、斜排的文字不识别。识别结果按"PDF 的 SHA-256 + 模型版本 +
+  页码"存进本地库，同一篇再打开不用重做。
+- **模型**（PaddleOCR 的 PP-OCR，Apache-2.0，RapidOCR 转成的 ONNX）：检测
+  `ch_PP-OCRv5_det_mobile`（4.8MB）+ 识别 `PP-OCRv6_rec_small`（21MB，中、英、日等
+  50 种文字一个模型，中英混排不用切语言）。文件在 `resources/ocr/`；仓库里只放了字典
+  （74KB），两个 `.onnx` 不入库，第一次用到时从 ModelScope 下载到
+  `%APPDATA%/paperlite/ocr-models/`（校验 SHA-256）。也可以自己放一份到 `resources/ocr/`。
+  来源与校验和见 `resources/ocr/README.md`。
+- **耗时**：在后台线程里跑，不卡界面，加载提示上有进度。300dpi 的 A4 页约 2 秒
+  （检测 0.3 秒 + 识别，每行约 15 毫秒；8 线程），一篇 15 页的论文第一次打开约 30 秒，
+  之后走缓存。一份 PDF 最多识别前 80 页。
+- **依赖**：`onnxruntime-node`（MIT）。npm 包装了所有平台的原生库，安装后约 300MB，
+  Windows x64 实际用到的只有其中 32MB（`onnxruntime.dll` + `onnxruntime_binding.node`）。
+
 ## 测试
 
 ```bash
@@ -35,13 +58,14 @@ npm run test:reflow  # Node 24 原生跑 TS 引擎：8 项断言（栏序/段落
 
 ## 许可
 
-本项目代码 MIT；依赖的开源组件含不同许可：pdf.js（Apache-2.0）、better-sqlite3（MIT）、**MuPDF（AGPL-3.0）**——用于重排文本层提取，个人使用与开源分发无碍，若闭源商业分发需遵守 AGPL 条款或购买 Artifex 商业许可。
+本项目代码 MIT；依赖的开源组件含不同许可：pdf.js（Apache-2.0）、better-sqlite3（MIT）、onnxruntime-node（MIT）、PaddleOCR 的 PP-OCR 识别模型（Apache-2.0）、**MuPDF（AGPL-3.0）**——用于重排文本层提取，个人使用与开源分发无碍，若闭源商业分发需遵守 AGPL 条款或购买 Artifex 商业许可。
 
 ## 架构
 
 ```
 src/
 ├─ main/        主进程：窗口、better-sqlite3、IPC、paperlite:// 自定义协议（PDF/缩略图安全分发）
+│                ocr-worker：扫描件文字识别的后台线程（ocr-core 预处理/后处理，ocr-pdf 判页与渲染）
 ├─ preload/     contextBridge 单一出口 window.paperlite
 ├─ renderer/    Vite + 原生 TS：书架 + pdf.js 阅读器（含 CJK cmaps 离线分发）
 └─ shared/      跨进程类型
@@ -58,7 +82,7 @@ npm run smoke      # 构建后冒烟启动（2 秒自退，验证原生模块/�
 
 ## 数据位置
 
-`%APPDATA%/paperlite/`：`paperlite.db`（SQLite）、`library/`（PDF 文件，按 sha256 命名）、`thumbs/`（首页缩略图）。
+`%APPDATA%/paperlite/`：`paperlite.db`（SQLite）、`library/`（PDF 文件，按 sha256 命名）、`thumbs/`（首页缩略图）、`ocr-models/`（自动下载的识别模型，如果 `resources/ocr/` 里没有）。识别结果在 `paperlite.db` 的 `ocr_pages` 表里，按 PDF 的 SHA-256 索引，移出书架后可以随时清掉。
 
 ## 路线图
 

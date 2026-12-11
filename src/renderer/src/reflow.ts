@@ -8,6 +8,7 @@
  * 本文件保持纯函数、不触碰 DOM（图片提取按 typeof document 守卫），可在 Node 中单测。
  */
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+import type { OcrPageLine, OcrRecognizeResult } from '../../shared/types'
 
 export interface ReflowBlock {
   kind: 'heading' | 'paragraph' | 'formula' | 'image' | 'table'
@@ -5569,7 +5570,84 @@ function traceStage(stage: string, blocks: ReflowBlock[]): void {
     console.log(`   ${b.kind}${b.role ? '/' + b.role : ''} top=${b.top?.toFixed?.(0)} [${b.text.length}] ${b.text.slice(0, 70)}`)
 }
 
-export async function extractReflowBlocksMupdf(pages: MupdfPageLike[]): Promise<ReflowBlock[]> {
+/* ── 扫描件文字识别 ──
+   扫描件式 PDF 是"整页一张图 + 隐形 OCR 文字层"（或者没有文字层）。那一层文字不光内容
+   常错（英文被认成 "falllt"、"Inethod"），行框也会偏（错开一个字、整行上移半行），没法在
+   它上面修修补补：主进程用 PP-OCR 的检测 + 识别模型在页面图上自己找行、自己认，这里把
+   识别出的文字行做成一份"结构化文本"，顶替这一页原来的文字层——后面的排版逻辑照旧，
+   只认行、行框和逐字符几何。不挂识别器（单测、离线脚本）就没有这一步。 */
+
+/** 主进程识别器（经 IPC），阅读器启动时用 setOcrRecognizer 挂上 */
+export interface OcrRecognizer {
+  /** 这份 PDF 里要整页识别的页（页码从 1 起） */
+  detectPages(readingId: number): Promise<number[]>
+  /** 整页识别，返回与 pages 同序的文字行 */
+  recognizePages(readingId: number, pages: number[]): Promise<OcrRecognizeResult>
+}
+
+export interface ExtractOptions {
+  /** 书架里的文献 id：识别在主进程里按它取 PDF，所以给了它才做扫描件文字识别 */
+  readingId?: number
+}
+
+let ocrRecognizer: OcrRecognizer | null = null
+
+/** 挂上主进程的识别器；传 null 关掉 */
+export function setOcrRecognizer(r: OcrRecognizer | null): void {
+  ocrRecognizer = r
+}
+
+/**
+ * 把识别出的文字行做成 MuPDF 结构化文本的同形替身：asJSON 给排版管线读行文字与行框，
+ * walk 给出逐字符几何（与 JSON 里的行一一对应、同序）。字符在行的墨迹范围内等距排开，
+ * 基线和字号取识别侧估的值；扫描件上没有可靠的字体信息，行内一律常规字重
+ */
+function ocrStext(lines: OcrPageLine[]): { asJSON: () => string; walk: (walker: Record<string, unknown>) => void } {
+  const rows = lines.map((l) => {
+    const bbox = { x: l.x, y: l.y, w: l.w, h: l.h }
+    return { text: l.text, bbox, base: l.base, size: l.size }
+  })
+  const json = JSON.stringify({
+    blocks: rows.map((r) => ({ type: 'text', bbox: r.bbox, lines: [{ text: r.text, bbox: r.bbox }] })),
+  })
+  return {
+    asJSON: () => json,
+    walk: (walker) => {
+      const beginLine = walker.beginLine as (() => void) | undefined
+      const endLine = walker.endLine as (() => void) | undefined
+      const onChar = walker.onChar as
+        | ((c: string, origin: number[], font: unknown, size: number, quad: number[]) => void)
+        | undefined
+      for (const r of rows) {
+        beginLine?.()
+        const cps = [...r.text]
+        // 行框两端到墨迹就止：末尾补小半个字的步进，最后一个字才有一点宽度
+        const adv = cps.length ? (r.bbox.w + r.size * 0.25) / cps.length : r.bbox.w
+        const top = r.base - r.size * 0.8
+        const bot = r.base + r.size * 0.2
+        for (let k = 0; k < cps.length; k++) {
+          const x = r.bbox.x + k * adv
+          onChar?.(cps[k], [x, r.base], {}, r.size, [x, top, x + adv, top, x, bot, x + adv, bot])
+        }
+        endLine?.()
+      }
+    },
+  }
+}
+
+export async function extractReflowBlocksMupdf(
+  pages: MupdfPageLike[],
+  opts: ExtractOptions = {}
+): Promise<ReflowBlock[]> {
+  // 扫描件：这些页的文字层不可信，改用识别出的文字行
+  const ocrPages = new Set<number>()
+  if (ocrRecognizer && opts.readingId !== undefined) {
+    try {
+      for (const n of await ocrRecognizer.detectPages(opts.readingId)) ocrPages.add(n)
+    } catch (err) {
+      console.warn('[paperlite] 扫描页检测失败，按 PDF 自带的文字层处理', err)
+    }
+  }
   const perPage: { lines: Line[]; height: number; width: number }[] = []
   const imgRects: Array<{ page: number; x0: number; y0: number; x1: number; y1: number }> = []
   // 装订线行号的栏位（逐页判定成功的页），用于整篇统一剔除
@@ -5578,7 +5656,16 @@ export async function extractReflowBlocksMupdf(pages: MupdfPageLike[]): Promise<
   const pageLines: Line[][] = []
   const pageGeo: Array<Array<{ rich?: number; json: number }>> = []
   for (let p = 0; p < pages.length; p++) {
-    const stObj = pages[p].toStructuredText()
+    let stObj = pages[p].toStructuredText()
+    // 扫描页：用识别出的文字行顶替这一页原来的文字层
+    if (ocrRecognizer && ocrPages.has(p + 1) && opts.readingId !== undefined) {
+      try {
+        const got = (await ocrRecognizer.recognizePages(opts.readingId, [p + 1])).pages?.[0]
+        if (got && got.length > 0) stObj = ocrStext(got)
+      } catch (err) {
+        console.warn(`[paperlite] 第 ${p + 1} 页文字识别失败，沿用 PDF 自带的文字层`, err)
+      }
+    }
     const stext = JSON.parse(stObj.asJSON())
     // 富文本行（span 级字体）：解析失败不影响主流程
     let richLines: RichLine[] = []
@@ -6413,7 +6500,9 @@ function mergeOrphanFragments(blocks: ReflowBlock[]): void {
       blocks.splice(i, 1)
       continue
     }
-    if (next && next.kind !== 'image' && closeTo(next)) {
+    // 也不并进后一个标题：公式后面 "其中，ωF5 和 bF5 分别为权重参数和偏置参数." 这样的一行
+    // 紧跟章节标题时，它自己是一段（汉字不算"散文词"，这种行会被当成希腊字母碎片）
+    if (next && next.kind !== 'image' && next.kind !== 'heading' && closeTo(next)) {
       next.text = `${b.text} ${next.text}`.replace(/\s+/g, ' ').trim()
       if (b.html) next.html = `${b.html ?? ''} ${next.html ?? ''}`.trim()
       blocks.splice(i, 1)

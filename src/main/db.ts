@@ -59,6 +59,12 @@ export function initDb(): void {
       created_at   TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_highlights_reading ON highlights(reading_id, block_index);
+    -- 扫描件整页识别的结果：键是 PDF 的 SHA-256 + 模型版本 + 页码
+    CREATE TABLE IF NOT EXISTS ocr_pages (
+      key         TEXT PRIMARY KEY,
+      lines       TEXT NOT NULL,
+      created_at  TEXT NOT NULL
+    );
   `)
 }
 

@@ -10,6 +10,7 @@ import {
   isFigureCaptionBlock,
   isCaptionText,
   countWords,
+  setOcrRecognizer,
   type MupdfPageLike,
   type ReflowBlock
 } from './reflow'
@@ -166,6 +167,20 @@ async function loadMupdf(): Promise<any> {
 }
 let llmParsing = new Set<number>()
 
+/* 扫描件文字识别：识别在主进程的 worker 里跑（PP-OCR 识别模型），这里只经 IPC 取结果。
+   进度写在加载提示上——一篇十几页的扫描件第一次打开要等十几秒，之后结果有缓存 */
+const REFLOW_LOADING_TEXT = '正在解析排版…'
+const setOcrProgress = (done: number, total: number): void => {
+  const el = $('#reflow-loading')
+  if (!el || el.hidden) return
+  el.textContent = `正在识别扫描件上的文字（${done}/${total} 页）…`
+}
+setOcrRecognizer({
+  detectPages: (readingId) => window.paperlite.ocrDetectPages(readingId),
+  recognizePages: (readingId, pages) => window.paperlite.ocrRecognize(readingId, pages)
+})
+window.paperlite.onOcrProgress((p) => setOcrProgress(p.done, p.total))
+
 
 /** 正文字号（与阅读设置共享、持久化） */
 let reflowFont = getSettings().size
@@ -235,6 +250,7 @@ export async function openReader(id: number): Promise<void> {
 
   // 解析重排：MuPDF 原生行分组优先（行质量远高于 pdf.js 碎片文本），
   // 失败时回退 pdf.js 文本管线；大文件解析给加载提示
+  $('#reflow-loading').textContent = REFLOW_LOADING_TEXT
   $('#reflow-loading').hidden = false
   try {
     const res = await fetch(window.paperlite.pdfUrl(id))
@@ -244,7 +260,7 @@ export async function openReader(id: number): Promise<void> {
     mupdfDocRef = mupdfDoc as unknown as NonNullable<typeof mupdfDocRef>
     const mupdfPages: MupdfPageLike[] = []
     for (let p = 0; p < mupdfDoc.countPages(); p++) mupdfPages.push(mupdfDoc.loadPage(p) as unknown as MupdfPageLike)
-    blocks = await extractReflowBlocksMupdf(mupdfPages)
+    blocks = await extractReflowBlocksMupdf(mupdfPages, { readingId: id })
   } catch (err) {
     console.warn('[paperlite] MuPDF 提取失败，回退 pdf.js 管线', err)
     try {
@@ -257,6 +273,7 @@ export async function openReader(id: number): Promise<void> {
   vectorAttachRunning = false
   if (!blocks || blocks.length === 0) blocks = null
   $('#reflow-loading').hidden = true
+  $('#reflow-loading').textContent = REFLOW_LOADING_TEXT
 
   if (blocks && blocks.length > 0) {
     mode = 'reflow'
@@ -2140,7 +2157,8 @@ export async function extractReaderParagraphs(id: number): Promise<string[]> {
   const mupdfDoc = mupdfMod.Document.openDocument(buf, 'application/pdf')
   const pages: MupdfPageLike[] = []
   for (let p = 0; p < mupdfDoc.countPages(); p++) pages.push(mupdfDoc.loadPage(p))
-  const blks = await extractReflowBlocksMupdf(pages)
+  // 带上 readingId：扫描件的文字识别结果来自主进程的缓存，与阅读器里看到的文字一致
+  const blks = await extractReflowBlocksMupdf(pages, { readingId: id })
   suppressBlocksInsideTables(blks)
   return blks.filter(isTranslatable).map((b) => b.text)
 }

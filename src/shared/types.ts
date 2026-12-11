@@ -30,3 +30,32 @@ export interface OpenReadingResult {
   /** 文件大小（字节），论文信息弹窗展示用 */
   sizeBytes: number
 }
+
+/* ── 扫描件文字识别 ──
+   扫描件式 PDF 是"整页一张图 + 隐形 OCR 文字层"（或者干脆没有文字层）。那一层文字
+   常是错的：英文被认成 "falllt"、"Inethod"，行框也会偏。主进程用 PaddleOCR 的检测 +
+   识别模型在页面图上自己找行、自己认，识别页的排版全部建立在识别结果上。 */
+
+/** 识别出的一条文字行。x/y/w/h 是这行墨迹的框（页面坐标，pt，自页顶起算），
+ *  base 是基线，size 是按墨迹高度估的字号 */
+export interface OcrPageLine {
+  text: string
+  /** 各字符概率的均值 */
+  conf: number
+  x: number
+  y: number
+  w: number
+  h: number
+  base: number
+  size: number
+}
+
+/** 与请求的页码逐页同序；每页的行按（上缘、左缘）排好 */
+export interface OcrRecognizeResult {
+  pages: OcrPageLine[][]
+}
+
+export interface OcrProgress {
+  done: number
+  total: number
+}

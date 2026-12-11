@@ -21,3 +21,6 @@ shots-hci/
 shots-typo/
 shots-43/
 cmp/
+
+# 扫描件识别模型（26MB，首次使用时自动下载，见 resources/ocr/README.md）
+resources/ocr/*.onnx

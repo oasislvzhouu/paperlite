@@ -4,7 +4,16 @@ import { viteStaticCopy } from 'vite-plugin-static-copy'
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin()]
+    plugins: [externalizeDepsPlugin()],
+    build: {
+      rollupOptions: {
+        // OCR worker 要单独成一个文件（worker_threads 按路径加载），不并进 index.js
+        input: {
+          index: resolve('src/main/index.ts'),
+          'ocr-worker': resolve('src/main/ocr-worker.ts')
+        }
+      }
+    }
   },
   preload: {
     plugins: [externalizeDepsPlugin()]

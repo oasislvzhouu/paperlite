@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { ImportResult, OpenReadingResult, ReadingMeta } from '../shared/types'
+import type {
+  ImportResult,
+  OcrProgress,
+  OcrRecognizeResult,
+  OpenReadingResult,
+  ReadingMeta
+} from '../shared/types'
 
 /**
  * 渲染进程唯一的 IPC 出口。
@@ -32,6 +38,18 @@ const api = {
     ipcRenderer.invoke('translations:prefetch', texts),
   /** 主进程翻译器空闲信号（全局预翻译排队时用于让路） */
   translatorBusy: (): Promise<boolean> => ipcRenderer.invoke('translator:busy'),
+  /** 扫描件文字识别：哪些页要整页识别（页码从 1 起） */
+  ocrDetectPages: (readingId: number): Promise<number[]> => ipcRenderer.invoke('ocr:detect', readingId),
+  /** 整页识别这些页；返回与 pages 同序的文字行 */
+  ocrRecognize: (readingId: number, pages: number[]): Promise<OcrRecognizeResult> =>
+    ipcRenderer.invoke('ocr:recognize', readingId, pages),
+  ocrStatus: (): Promise<{ ready: boolean }> => ipcRenderer.invoke('ocr:status'),
+  /** 识别进度（已完成的页数）。返回取消订阅函数 */
+  onOcrProgress: (cb: (p: OcrProgress) => void): (() => void) => {
+    const listener = (_e: unknown, p: OcrProgress): void => cb(p)
+    ipcRenderer.on('ocr:progress', listener as never)
+    return () => ipcRenderer.removeListener('ocr:progress', listener)
+  },
   pageParseGet: (readingId: number, page: number): Promise<string | null> =>
     ipcRenderer.invoke('pageparse:get', readingId, page),
   pageParsePut: (readingId: number, page: number, blocksJson: string): Promise<boolean> =>

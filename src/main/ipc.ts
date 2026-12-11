@@ -3,8 +3,9 @@ import { createHash } from 'node:crypto'
 import { copyFile, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { getDb, libraryDir, thumbPath } from './db'
+import { ocrDetectPages, ocrRecognize, ocrStatus } from './ocr'
 import { explainImage, llmStatus, parsePageFormulas, recognizeFormula, translateParagraphs } from './llm'
-import type { ImportResult, OpenReadingResult, ReadingMeta } from '../shared/types'
+import type { ImportResult, OpenReadingResult, OcrProgress, OcrRecognizeResult, ReadingMeta } from '../shared/types'
 
 const isPdf = (name: string): boolean => /\.pdf$/i.test(name)
 
@@ -126,6 +127,20 @@ export function registerIpc(): void {
       return true
     }
   )
+
+  // 扫描件文字识别：先问哪些页要识别，再整页识别（结果在主进程缓存）
+  ipcMain.handle('ocr:detect', (_e, id: number): Promise<number[]> => ocrDetectPages(id))
+  ipcMain.handle(
+    'ocr:recognize',
+    (_e, id: number, pages: number[]): Promise<OcrRecognizeResult> => {
+      const win = BrowserWindow.fromWebContents(_e.sender)
+      return ocrRecognize(id, pages, (p: OcrProgress) => {
+        if (!win || win.isDestroyed()) return
+        win.webContents.send('ocr:progress', p)
+      })
+    }
+  )
+  ipcMain.handle('ocr:status', (): { ready: boolean } => ocrStatus())
 
   ipcMain.handle('library:saveThumb', async (_e, id: number, dataUrl: string): Promise<boolean> => {
     const m = /^data:image\/png;base64,(.+)$/.exec(dataUrl)
