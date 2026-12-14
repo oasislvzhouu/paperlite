@@ -80,6 +80,24 @@ npm run typecheck  # 类型检查
 npm run smoke      # 构建后冒烟启动（2 秒自退，验证原生模块/窗口/DB）
 ```
 
+## 打包成 exe
+
+```bash
+npm run dist
+```
+
+产出 `dist/win-unpacked/`，双击里面的 `PaperLite.exe` 就能用，不用安装。整个文件夹要一起挪动
+（exe 依赖同目录的 DLL 和 `resources/`），要放桌面的话给它建个快捷方式。数据仍在
+`%APPDATA%/paperlite/`，和 `npm start` 启动的是同一个库。
+
+配置在 `electron-builder.config.js`：
+
+- 只带构建产物 `out/`、识别模型和主进程用到的三个运行时包，共约 405MB（其中 Electron 运行时占 318MB）。
+- npm 包里带的是全平台的原生库，只保留当前平台的；只用 CPU 推理，不带 DirectML。
+- 不打成 asar：识别线程里的 onnxruntime 是原生库，读不了 asar 包里的文件。
+- Electron 运行时直接用 `node_modules` 里那份（和 `npm start` 是同一份），打包时不用再下载。
+- 没有配置图标和代码签名，exe 用的是 Electron 默认图标。
+
 ## 数据位置
 
 `%APPDATA%/paperlite/`：`paperlite.db`（SQLite）、`library/`（PDF 文件，按 sha256 命名）、`thumbs/`（首页缩略图）、`ocr-models/`（自动下载的识别模型，如果 `resources/ocr/` 里没有）。识别结果在 `paperlite.db` 的 `ocr_pages` 表里，按 PDF 的 SHA-256 索引，移出书架后可以随时清掉。
