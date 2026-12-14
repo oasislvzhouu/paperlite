@@ -24,11 +24,12 @@ export default defineConfig({
       alias: { '@': resolve('src/renderer/src') }
     },
     plugins: [
-      // pdf.js 的 CJK cmaps 和标准字体，离线随包分发（中文文献必备）
+      // pdf.js 的 CJK cmaps 和标准字体，离线随包分发（中文文献必备）。
+      // 插件默认保留目录层级，会拷成 assets/cmaps/node_modules/pdfjs-dist/cmaps/…，pdf.js 找不到，要拍平成 assets/cmaps/<文件>
       viteStaticCopy({
         targets: [
-          { src: '../../node_modules/pdfjs-dist/cmaps/*', dest: 'assets/cmaps' },
-          { src: '../../node_modules/pdfjs-dist/standard_fonts/*', dest: 'assets/standard_fonts' }
+          { src: '../../node_modules/pdfjs-dist/cmaps/*', dest: 'assets/cmaps', rename: { stripBase: true } },
+          { src: '../../node_modules/pdfjs-dist/standard_fonts/*', dest: 'assets/standard_fonts', rename: { stripBase: true } }
         ]
       })
     ]
