@@ -2,6 +2,7 @@ import * as pdfjsLib from 'pdfjs-dist'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
+import { chatPaperOpened, chatPaperOpening, initChatPanel } from './chat-panel'
 import {
   extractReflowBlocks,
   extractReflowBlocksMupdf,
@@ -243,10 +244,9 @@ export async function openReader(id: number): Promise<void> {
   llmParsing.clear()
   $('#reader-title').textContent = info.title
   $('#page-total').textContent = String(doc.numPages)
-  $('#shelf').hidden = true
-  $('#shelf-header').hidden = true
-  $('#empty-tip').hidden = true
+  $('#shelf-view').hidden = true
   $('#reader').hidden = false
+  chatPaperOpening()
 
   // 解析重排：MuPDF 原生行分组优先（行质量远高于 pdf.js 碎片文本），
   // 失败时回退 pdf.js 文本管线；大文件解析给加载提示
@@ -272,6 +272,7 @@ export async function openReader(id: number): Promise<void> {
   mupdfBlocks = blocks
   vectorAttachRunning = false
   if (!blocks || blocks.length === 0) blocks = null
+  chatPaperOpened(id)
   $('#reflow-loading').hidden = true
   $('#reflow-loading').textContent = REFLOW_LOADING_TEXT
 
@@ -431,8 +432,38 @@ function renderInfoPop(): void {
 export function closeReader(): void {
   flushReadTime()
   $('#reader').hidden = true
-  $('#shelf').hidden = false
-  $('#shelf-header').hidden = false
+  $('#shelf-view').hidden = false
+}
+
+/** 给 AI 讨论用的论文正文：标题、摘要、各级小标题和段落，按阅读顺序；图表只留题注，公式给 LaTeX。
+ *  正文很长时截断（讨论时每一轮都要带上，太长既慢又贵） */
+export function paperContext(): string {
+  if (!blocks) return ''
+  const out: string[] = []
+  let chars = 0
+  for (const b of blocks) {
+    const t = (b.text ?? '').replace(/\s+/g, ' ').trim()
+    let piece = ''
+    if (b.kind === 'heading' && t) piece = `\n${'#'.repeat(Math.min(4, Math.max(1, b.level ?? 1)))} ${t}\n`
+    else if (b.kind === 'paragraph' && t) {
+      if (b.role === 'ref-entry') piece = '' // 参考文献不带：又长又占地方
+      else if (b.role === 'title') piece = `# ${t}\n`
+      else if (b.role === 'abstract') piece = `摘要：${t}\n`
+      else if (b.role === 'authors') piece = `作者：${t}\n`
+      else if (b.role === 'keywords') piece = `关键词：${t}\n`
+      else if (b.role === 'caption') piece = `[图表题注] ${t}\n`
+      else piece = `${t}\n`
+    } else if (b.kind === 'formula' && typeof b.latex === 'string' && b.latex && b.latex !== 'table')
+      piece = `$$${b.latex}$$\n`
+    if (!piece) continue
+    out.push(piece)
+    chars += piece.length
+    if (chars > 60000) {
+      out.push('\n（正文太长，后面的部分没有带上）')
+      break
+    }
+  }
+  return out.join('\n').trim()
 }
 
 /* ── 模式切换 ─────────────────────────────── */
@@ -2570,7 +2601,11 @@ export function initReaderEvents(refreshShelf: () => void): void {
   })
   window.addEventListener('keydown', (e) => {
     if ($('#reader').hidden) return
+    // 在输入框、下拉框里或在讨论面板里敲方向键、翻页键，是冲着那里去的，不翻页
+    // （按钮不算：点过工具栏上的按钮后焦点留在按钮上，这时按方向键还是要翻页）
+    if (e.target instanceof Element && e.target.closest('input, textarea, select, #chat-panel, #popover')) return
     if (e.key === 'ArrowLeft' || e.key === 'PageUp') goTo(pageNum - 1)
     if (e.key === 'ArrowRight' || e.key === 'PageDown') goTo(pageNum + 1)
   })
+  initChatPanel()
 }

@@ -1,22 +1,26 @@
 import { BrowserWindow, app, dialog, ipcMain } from 'electron'
 import { createHash } from 'node:crypto'
-import { copyFile, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
-import { getDb, libraryDir, thumbPath } from './db'
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { registerAiSettingsIpc } from './ai-settings'
+import { registerChatIpc } from './chat'
+import { getDb, thumbPath } from './db'
+import { importPdfFiles, libraryChanged, registerLibraryIpc } from './library'
+import { aiBusy, registerMetaIpc } from './meta'
 import { ocrDetectPages, ocrRecognize, ocrStatus } from './ocr'
+import { deleteReadingExtras, listShelf } from './shelf'
 import { explainImage, llmStatus, parsePageFormulas, recognizeFormula, translateParagraphs } from './llm'
-import type { ImportResult, OpenReadingResult, OcrProgress, OcrRecognizeResult, ReadingMeta } from '../shared/types'
-
-const isPdf = (name: string): boolean => /\.pdf$/i.test(name)
+import type { ImportResult, OpenReadingResult, OcrProgress, OcrRecognizeResult, ReadingMeta, ShelfItem } from '../shared/types'
 
 export function registerIpc(): void {
-  ipcMain.handle('library:list', (): ReadingMeta[] => {
-    const rows = getDb()
-      .prepare(
-        `SELECT * FROM readings
-         ORDER BY (last_opened_at IS NULL), last_opened_at DESC, added_at DESC`
-      )
-      .all() as ReadingMeta[]
+  // 分类、元数据、AI 讨论与模型设置的接口分散在各自的模块里
+  registerLibraryIpc()
+  registerMetaIpc()
+  registerChatIpc()
+  registerAiSettingsIpc()
+
+  ipcMain.handle('library:list', (): ShelfItem[] => {
+    const rows = listShelf().map((r) => (r.meta ? { ...r, meta: { ...r.meta, busy: aiBusy(r.id) } } : r))
     console.log(`[paperlite-main] library:list → ${rows.length} 条`)
     return rows
   })
@@ -32,55 +36,16 @@ export function registerIpc(): void {
     if (picked.canceled || picked.filePaths.length === 0) {
       return { imported: [], duplicates: [], invalid: [] }
     }
-
-    const imported: ReadingMeta[] = []
-    const duplicates: string[] = []
-    const invalid: string[] = []
-    for (const src of picked.filePaths) {
-      if (!isPdf(src)) {
-        invalid.push(basename(src))
-        continue
-      }
-      const buf = await readFile(src)
-      const sha = createHash('sha256').update(buf).digest('hex')
-      const dup = getDb().prepare('SELECT id FROM readings WHERE sha256 = ?').get(sha)
-      if (dup) {
-        duplicates.push(basename(src))
-        continue
-      }
-      const dest = join(libraryDir(), `${sha}.pdf`)
-      await copyFile(src, dest)
-      const info = await stat(dest)
-      const title = basename(src).replace(/\.pdf$/i, '')
-      const now = new Date().toISOString()
-      const res = getDb()
-        .prepare(
-          `INSERT INTO readings (title, file_path, original_name, size_bytes, sha256, added_at)
-           VALUES (?, ?, ?, ?, ?, ?)`
-        )
-        .run(title, dest, basename(src), info.size, sha, now)
-      imported.push({
-        id: Number(res.lastInsertRowid),
-        title,
-        file_path: dest,
-        original_name: basename(src),
-        page_count: null,
-        size_bytes: info.size,
-        sha256: sha,
-        added_at: now,
-        last_opened_at: null,
-        last_page: 1
-      })
-    }
-    return { imported, duplicates, invalid }
+    return importPdfFiles(picked.filePaths)
   })
 
   ipcMain.handle('library:delete', async (_e, id: number): Promise<boolean> => {
     const row = getDb().prepare('SELECT * FROM readings WHERE id = ?').get(id) as
-      | ReadingMeta
+      | ShelfItem
       | undefined
     if (!row) return false
     getDb().prepare('DELETE FROM readings WHERE id = ?').run(id)
+    deleteReadingExtras(id)
     // 只有当没有其他条目共用同一份物理文件（sha 相同）时才处理文件
     const shared = getDb()
       .prepare('SELECT COUNT(*) AS c FROM readings WHERE sha256 = ?')
@@ -96,6 +61,7 @@ export function registerIpc(): void {
       })
     }
     unlink(thumbPath(id)).catch(() => {})
+    libraryChanged()
     return true
   })
 

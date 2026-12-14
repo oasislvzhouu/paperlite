@@ -2,10 +2,14 @@
 
 轻量文献阅读器 —— 自研实现（Electron + Vite + pdf.js + better-sqlite3），功能对标商业文献阅读工具，代码与资产全部原创，仅使用开源组件。与任何商业产品无关联。
 
-## 功能（Phase 1 + 2）
+## 功能
 
-- PDF 导入（多选、SHA-256 去重、拷贝入库）
-- 书架：缩略图（首页自动生成）、标题搜索、页数/大小/阅读进度展示
+- PDF 导入（多选、SHA-256 去重、拷贝入库），**把 PDF 文件拖进窗口即可导入**
+- 书架：每篇论文是一张卡片（首页缩略图、标题、中文标题、期刊与年份、阅读进度线）；
+  **分类**（一篇可属多个分类，左侧栏筛选）；搜索可按标题、中文标题、期刊、作者、关键词
+- **论文信息**：导入后自动联网查 DOI、期刊、年份、作者、开放获取、被引次数、关键词（Crossref、OpenAlex）；
+  鼠标停在卡片上出一张简介卡，逐项列出这些信息和 AI 写的中文简介。期刊分区、影响因子要另外配
+  EasyScholar 的免费密钥，见"模型与接口设置"
 - 阅读器（原版模式）：pdf.js 渲染、翻页（按钮/键盘）、缩放（按钮/Ctrl+滚轮）、适应宽度
 - **重排引擎（排版模式）**：PDF 固定版面 → 流式排版文章视图
   - 文本抽取 → 行重建（基线聚类 + 栏间距水平切分）→ 双栏检测与阅读顺序 →
@@ -13,8 +17,10 @@
   - 字号调节（A−/A＋）、页码分隔标记、滚动自动同步页码与进度
   - **扫描件文字识别**：整页是一张图的 PDF（含"图上盖一层隐形 OCR 文字"的旧期刊扫描件）
     打开时自动做文字识别，排版建立在识别结果上，见下文"扫描件文字识别"
+- **与 AI 讨论论文**：阅读器右侧的讨论面板，回答以论文正文为准；对话按论文保存；
+  在正文里选中一段文字点「问 AI」可以就那一段提问
 - 阅读进度记忆（双模式共用，重开自动定位）
-- 移出书架（含本地文件清理）
+- 移出书架（本地文件放进回收目录，反悔时可以找回）
 
 ## 界面与阅读体验（对标商业阅读器）
 
@@ -26,6 +32,32 @@
 - **笔记侧栏**：全部 / 批注 / 高亮三档 + 黄绿蓝颜色筛选，点条目定位、✎ 编辑、✕ 删除
 - **图表灯箱**：公式 / 表格 / 插图点击放大，再点切原始像素
 - 随包字体许可见 `docs/fonts-LICENSE.md`
+
+## 模型与接口设置
+
+书架右上角的「模型设置」里配置，都存在本机的 `settings.json`，界面里读不到已保存的密钥。
+
+- **AI 助手**：讨论、简介、中文标题用的模型。内置智谱 GLM、DeepSeek、Kimi、OpenAI 四家的预设
+  （选了厂商自动填接口地址和一个常用模型，填上 API Key 即可），其它 OpenAI 兼容的服务选「其它」。
+  「讨论与简介」和「标题翻译」可以各选一套模型。可以取模型的可用列表、测试连接。
+  请求走 OpenAI 兼容的 `/chat/completions`，流式输出；智谱、DeepSeek、Kimi 的思考强度默认调到最低档。
+- **段落翻译**：阅读器里「译」按钮的配置，和 AI 助手互不影响（Anthropic 兼容接口）。
+- **论文信息查询**（可选）：期刊名、开放获取、被引次数不需要密钥。期刊分区和影响因子只在
+  [EasyScholar 开放接口](https://www.easyscholar.cc/console/user/open) 有（免费申请一个密钥填进来，
+  简介卡上就显示中科院分区、JCR 分区、影响因子和 EI / CCF 等收录）。OpenAlex 的密钥也是可选的，
+  不填时它与同一网络的人共用一份很小的每日额度，用完了只是少一路补充，不影响其它信息。
+
+哪些内容会发到哪里：
+
+| 内容 | 去向 |
+|---|---|
+| PDF 里的 DOI、首页标题 | Crossref、OpenAlex（查出版信息） |
+| 期刊名 | EasyScholar（仅在配了它的密钥时） |
+| 论文标题 | 所配的模型（翻译中文标题） |
+| 摘要，没有摘要时是论文开头约 5000 字 | 所配的模型（写简介） |
+| 提问，以及论文的标题、摘要、各级小标题和正文（图表只带题注，参考文献不带，约 6 万字封顶） | 所选的模型（讨论） |
+
+没配模型时，出版信息照常查询，只是没有中文标题、简介和讨论。
 
 ## 扫描件文字识别
 
@@ -66,8 +98,13 @@ npm run test:reflow  # Node 24 原生跑 TS 引擎：8 项断言（栏序/段落
 src/
 ├─ main/        主进程：窗口、better-sqlite3、IPC、paperlite:// 自定义协议（PDF/缩略图安全分发）
 │                ocr-worker：扫描件文字识别的后台线程（ocr-core 预处理/后处理，ocr-pdf 判页与渲染）
+│                meta：认 DOI 和标题、查 Crossref / OpenAlex / EasyScholar、后台排队做标题翻译和简介
+│                ai：OpenAI 兼容的大模型客户端（流式输出）；chat：讨论记录的存取与流式转发
+│                ai-settings：模型配置与密钥的读写（密钥只在主进程）；shelf：书架、分类、元数据的读写
 ├─ preload/     contextBridge 单一出口 window.paperlite
 ├─ renderer/    Vite + 原生 TS：书架 + pdf.js 阅读器（含 CJK cmaps 离线分发）
+│                shelf-view（卡片、分类栏、悬停简介卡、拖入导入）、chat-panel（与 AI 讨论的侧栏）、
+│                markdown（AI 回复的 Markdown 渲染，公式走 KaTeX）、ai-settings-view（模型设置窗口）
 └─ shared/      跨进程类型
 ```
 
@@ -100,13 +137,15 @@ npm run dist
 
 ## 数据位置
 
-`%APPDATA%/paperlite/`：`paperlite.db`（SQLite）、`library/`（PDF 文件，按 sha256 命名）、`thumbs/`（首页缩略图）、`ocr-models/`（自动下载的识别模型，如果 `resources/ocr/` 里没有）。识别结果在 `paperlite.db` 的 `ocr_pages` 表里，按 PDF 的 SHA-256 索引，移出书架后可以随时清掉。
+`%APPDATA%/paperlite/`：`paperlite.db`（SQLite）、`library/`（PDF 文件，按 sha256 命名）、`thumbs/`（首页缩略图）、`ocr-models/`（自动下载的识别模型，如果 `resources/ocr/` 里没有）、`settings.json`（模型配置和密钥）、`trash/`（移出书架的 PDF 放在这里）。
+
+`paperlite.db` 里按论文存的有：识别结果 `ocr_pages`（按 PDF 的 SHA-256 索引）、出版信息与简介 `paper_meta`、分类 `categories` / `reading_categories`、讨论记录 `chats` / `chat_messages`，以及高亮 `highlights`。移出书架时这些跟着删除；`ocr_pages` 和段落译文 `translations` 按内容索引，保留下来下次还能用。
 
 ## 路线图
 
 - [x] Phase 1 阅读器骨架
 - [x] Phase 2 重排引擎（自研：pdf.js 文本抽取 + 栏/段落重建）
-- [ ] Phase 3 标注与笔记
-- [ ] Phase 4 AI 研读（LLM API）
-- [ ] Phase 5 文献元数据（Crossref/arXiv）+ Zotero
+- [x] Phase 3 标注与笔记
+- [x] Phase 4 AI 研读（段落翻译、与 AI 讨论论文、论文简介与中文标题）
+- [ ] Phase 5 文献元数据（已接 Crossref / OpenAlex / EasyScholar；arXiv、Zotero 未做）
 - [ ] Phase 6 账号与同步后端

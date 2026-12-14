@@ -219,6 +219,13 @@ export function initHighlightEvents(getReadingId: () => number): void {
       window.getSelection()?.removeAllRanges()
       return
     }
+    if (act === 'ask') {
+      // 就选中的这段问 AI：打开讨论面板，把这段文字作为引用带过去
+      document.dispatchEvent(new CustomEvent('pl:ask-ai', { detail: { text: pending.text } }))
+      hidePops()
+      window.getSelection()?.removeAllRanges()
+      return
+    }
     // note：打开编辑器（保留 pending）
     openNoteEditor(rect.left + rect.width / 2, rect.top)
     $('#hl-pop').hidden = true

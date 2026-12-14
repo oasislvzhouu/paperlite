@@ -135,7 +135,11 @@ export function initNotesPanel(): void {
     panel.hidden = !panel.hidden
     btn.classList.toggle('toggle-on', !panel.hidden)
     $('#reader').classList.toggle('notes-open', !panel.hidden)
-    if (!panel.hidden) renderNotesPanel()
+    if (!panel.hidden) {
+      renderNotesPanel()
+      // 右侧一次只放一个侧栏：打开笔记时收起 AI 讨论面板
+      document.dispatchEvent(new CustomEvent('pl:notes-open'))
+    }
   })
   $('#notes-close')?.addEventListener('click', () => {
     if (!panel) return

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { initDb, resolveReadingById, thumbPath } from './db'
 import { registerIpc } from './ipc'
+import { startMetaJobs } from './meta'
 
 // 必须在 app ready 之前注册：让 paperlite:// 支持 fetch/流式（pdf.js 依赖）
 protocol.registerSchemesAsPrivileged([
@@ -68,7 +69,7 @@ function registerMenu(): void {
             void dialog.showMessageBox({
               type: 'info',
               title: '关于',
-              message: 'PaperLite v0.1.0',
+              message: `PaperLite v${app.getVersion()}`,
               detail: '轻量文献阅读器：重排阅读 · 公式 LaTeX · AI 双语翻译',
               buttons: ['确定']
             })
@@ -140,6 +141,8 @@ app.whenReady().then(() => {
   registerIpc()
   registerMenu()
   createWindow()
+  // 启动后在后台补查论文信息、生成标题翻译和简介（冒烟模式不做，免得白发请求）
+  if (!process.argv.includes('--smoke')) startMetaJobs()
 
   // 冒烟模式：启动 2 秒后自退，用于验证原生模块加载与窗口创建（CI/自动化）
   if (process.argv.includes('--smoke')) {

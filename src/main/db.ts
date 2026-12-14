@@ -65,6 +65,64 @@ export function initDb(): void {
       lines       TEXT NOT NULL,
       created_at  TEXT NOT NULL
     );
+    -- 论文元数据：联网查到的（Crossref / OpenAlex）、从 PDF 首页取的、AI 生成的（标题翻译、简介）
+    CREATE TABLE IF NOT EXISTS paper_meta (
+      reading_id    INTEGER PRIMARY KEY,
+      doi           TEXT,
+      title         TEXT,
+      title_zh      TEXT,
+      title_en      TEXT,
+      journal       TEXT,
+      issn          TEXT,
+      publisher     TEXT,
+      year          TEXT,
+      authors       TEXT,
+      is_oa         INTEGER,
+      oa_url        TEXT,
+      abstract      TEXT,
+      keywords      TEXT,
+      impact_factor REAL,
+      jcr_quartile  TEXT,
+      cas_zone      TEXT,
+      zone_tags     TEXT,
+      cited_by      INTEGER,
+      field         TEXT,
+      summary       TEXT,
+      lookup_status TEXT NOT NULL DEFAULT 'pending',
+      lookup_error  TEXT,
+      lookup_at     TEXT,
+      summary_at    TEXT
+    );
+    -- 分类：一篇论文可以同时属于几个分类
+    CREATE TABLE IF NOT EXISTS categories (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      name       TEXT NOT NULL UNIQUE,
+      color      TEXT NOT NULL,
+      position   INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS reading_categories (
+      reading_id  INTEGER NOT NULL,
+      category_id INTEGER NOT NULL,
+      PRIMARY KEY (reading_id, category_id)
+    );
+    -- 与 AI 的讨论记录（按论文保存，可开多个对话）
+    CREATE TABLE IF NOT EXISTS chats (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      reading_id INTEGER NOT NULL,
+      title      TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_chats_reading ON chats(reading_id, updated_at DESC);
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      chat_id    INTEGER NOT NULL,
+      role       TEXT NOT NULL,
+      content    TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_messages_chat ON chat_messages(chat_id, id);
   `)
 }
 

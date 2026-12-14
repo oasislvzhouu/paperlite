@@ -1,0 +1,149 @@
+/* ── 模型与论文信息的设置窗口 ── */
+#ai-settings {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.5);
+}
+:root[data-theme='light'] #ai-settings,
+:root[data-theme='sepia'] #ai-settings { background: rgba(42, 36, 30, 0.34); }
+
+.as-box {
+  position: relative;
+  width: min(720px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 26px 30px 22px;
+  border-radius: 14px;
+  background: var(--raise);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--pop-shadow);
+  animation: hc-in 0.14s ease-out;
+}
+#ai-settings-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  font-size: 15px;
+}
+#ai-settings-close:hover { background: var(--accent-weak); color: var(--text); border: 0; }
+#ai-settings h2 {
+  margin: 0 0 4px;
+  font: 400 21px/1.3 var(--font-title);
+}
+
+.as-sec {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+}
+.as-sec h3 { margin: 0 0 8px; font: 600 14px/1.4 var(--font-ui); }
+.as-hint { margin: 0 0 10px; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+.as-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.as-sec-head .as-hint { margin-bottom: 6px; }
+
+.field {
+  display: grid;
+  grid-template-columns: 7.5em minmax(0, 1fr);
+  align-items: start;
+  gap: 2px 12px;
+  margin: 8px 0;
+}
+.field-k { color: var(--muted); font-size: 13px; line-height: 32px; }
+.field-v { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field-hint { color: var(--muted); font-size: 12px; line-height: 1.55; }
+.as-inline { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+.as-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+.as-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-weak); }
+select.as-input { padding-right: 28px; text-overflow: ellipsis; }
+
+.as-btn {
+  padding: 5px 13px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--raise);
+  color: var(--text);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.as-btn:hover { border-color: var(--accent); }
+.as-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.as-btn.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 4px 9px; }
+.as-btn.ghost:hover { color: var(--text); background: var(--accent-weak); border-color: transparent; }
+
+.as-profiles { display: flex; flex-direction: column; gap: 6px; }
+.as-profile {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--panel);
+}
+.as-profile-main { min-width: 0; }
+.as-profile-name { font-size: 13.5px; font-weight: 600; }
+.as-model { margin-left: 8px; color: var(--muted); font-weight: 400; font-size: 12.5px; }
+.as-url {
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.as-profile-side { display: flex; align-items: center; gap: 2px; flex: none; }
+.as-key { margin-right: 8px; color: var(--accent); font-size: 12px; white-space: nowrap; }
+.as-key.none { color: var(--muted); }
+
+.as-test { margin-top: 4px; font-size: 12.5px; }
+.as-result { font-size: 12.5px; color: var(--muted); }
+.as-result.ok { color: #2fb38a; }
+.as-result.bad { color: var(--danger); }
+
+.as-empty {
+  margin: 4px 0 2px;
+  padding: 18px;
+  border: 1px dashed var(--hairline);
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+.as-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--hairline);
+}
+.as-foot .spacer { flex: 1; }
+
+@media (prefers-reduced-motion: reduce) { .as-box { animation: none; } }

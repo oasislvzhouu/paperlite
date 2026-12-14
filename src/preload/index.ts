@@ -1,10 +1,19 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
+  AiProfileInput,
+  AiSettingsInput,
+  AiSettingsView,
+  Category,
+  ChatDelta,
+  ChatMessage,
+  ChatSendResult,
+  ChatSummary,
   ImportResult,
   OcrProgress,
   OcrRecognizeResult,
   OpenReadingResult,
-  ReadingMeta
+  PaperMeta,
+  ShelfItem
 } from '../shared/types'
 
 /**
@@ -14,7 +23,7 @@ import type {
  * - 渲染层拿不到文件系统路径之外的任何东西；PDF/缩略图一律走 paperlite:// 协议
  */
 const api = {
-  listReadings: (): Promise<ReadingMeta[]> => ipcRenderer.invoke('library:list'),
+  listReadings: (): Promise<ShelfItem[]> => ipcRenderer.invoke('library:list'),
   importPdfs: (): Promise<ImportResult> => ipcRenderer.invoke('library:import'),
   deleteReading: (id: number): Promise<boolean> => ipcRenderer.invoke('library:delete', id),
   openReading: (id: number): Promise<OpenReadingResult | null> =>
@@ -79,7 +88,72 @@ const api = {
     return () => ipcRenderer.removeListener('translation:progress', listener as never)
   },
   pdfUrl: (id: number): string => `paperlite://pdf/${id}`,
-  thumbUrl: (id: number): string => `paperlite://thumb/${id}`
+  thumbUrl: (id: number): string => `paperlite://thumb/${id}`,
+
+  /* ── 导入与分类 ── */
+  /** 拖进窗口的文件 → 本地路径（Electron 32 起渲染层拿到的 File 不再带 path） */
+  pathForFile: (file: File): string => webUtils.getPathForFile(file),
+  importPdfPaths: (paths: string[]): Promise<ImportResult> => ipcRenderer.invoke('library:importPaths', paths),
+  listCategories: (): Promise<Category[]> => ipcRenderer.invoke('category:list'),
+  addCategory: (name: string): Promise<{ category: Category | null; error?: string }> =>
+    ipcRenderer.invoke('category:add', name),
+  updateCategory: (
+    id: number,
+    patch: { name?: string; color?: string }
+  ): Promise<{ category: Category | null; error?: string }> =>
+    ipcRenderer.invoke('category:update', id, patch),
+  deleteCategory: (id: number): Promise<boolean> => ipcRenderer.invoke('category:delete', id),
+  setReadingCategories: (readingId: number, ids: number[]): Promise<number[]> =>
+    ipcRenderer.invoke('category:setForReading', readingId, ids),
+  /** 书架上的论文有增减（比如在另一个窗口里导入了），返回取消订阅函数 */
+  onLibraryChanged: (cb: () => void): (() => void) => {
+    const listener = (): void => cb()
+    ipcRenderer.on('library:changed', listener as never)
+    return () => ipcRenderer.removeListener('library:changed', listener as never)
+  },
+  /** 分类有增删改（比如在别的入口改的），返回取消订阅函数 */
+  onCategoriesChanged: (cb: () => void): (() => void) => {
+    const listener = (): void => cb()
+    ipcRenderer.on('category:changed', listener as never)
+    return () => ipcRenderer.removeListener('category:changed', listener as never)
+  },
+
+  /* ── 论文信息 ── */
+  /** 重新联网查一遍这篇论文的信息（查完才返回；标题翻译和简介在后台继续） */
+  refreshMeta: (readingId: number): Promise<PaperMeta | null> => ipcRenderer.invoke('meta:refresh', readingId),
+  regenerateSummary: (readingId: number): Promise<boolean> => ipcRenderer.invoke('summary:regenerate', readingId),
+  /** 某篇论文的信息更新了（查到了、简介生成好了），返回取消订阅函数 */
+  onMetaUpdated: (cb: (readingId: number) => void): (() => void) => {
+    const listener = (_e: unknown, readingId: number): void => cb(readingId)
+    ipcRenderer.on('meta:updated', listener as never)
+    return () => ipcRenderer.removeListener('meta:updated', listener as never)
+  },
+
+  /* ── 与 AI 讨论论文 ── */
+  listChats: (readingId: number): Promise<ChatSummary[]> => ipcRenderer.invoke('chat:list', readingId),
+  createChat: (readingId: number): Promise<ChatSummary> => ipcRenderer.invoke('chat:create', readingId),
+  deleteChat: (chatId: number): Promise<boolean> => ipcRenderer.invoke('chat:delete', chatId),
+  listChatMessages: (chatId: number): Promise<ChatMessage[]> => ipcRenderer.invoke('chat:messages', chatId),
+  /** 发一句提问。回复经 onChatDelta 一段段推过来，这里的返回值是最后存档的结果。
+   *  mode 为 retry 时 text 留空：让模型重新回答这个对话里的最后一个问题 */
+  sendChat: (chatId: number, text: string, context: string, mode?: 'send' | 'retry'): Promise<ChatSendResult> =>
+    ipcRenderer.invoke('chat:send', chatId, text, context, mode ?? 'send'),
+  abortChat: (chatId: number): Promise<boolean> => ipcRenderer.invoke('chat:abort', chatId),
+  onChatDelta: (cb: (d: ChatDelta) => void): (() => void) => {
+    const listener = (_e: unknown, d: ChatDelta): void => cb(d)
+    ipcRenderer.on('chat:delta', listener as never)
+    return () => ipcRenderer.removeListener('chat:delta', listener as never)
+  },
+
+  /* ── 模型设置（密钥只在主进程） ── */
+  aiSettings: (): Promise<AiSettingsView> => ipcRenderer.invoke('ai:settings'),
+  aiSave: (input: AiSettingsInput): Promise<AiSettingsView> => ipcRenderer.invoke('ai:save', input),
+  /** 取某个配置可用的模型名（apiKey 留空则用已保存的密钥） */
+  aiModels: (input: AiProfileInput): Promise<string[]> => ipcRenderer.invoke('ai:models', input),
+  aiTest: (input: AiProfileInput): Promise<{ ok: boolean; message: string; ms: number }> =>
+    ipcRenderer.invoke('ai:test', input),
+  /** 在系统浏览器里打开链接（界面里的外链用） */
+  openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('shell:openExternal', url)
 }
 
 contextBridge.exposeInMainWorld('paperlite', api)

@@ -15,15 +15,43 @@
         <span id="trans-status-text">AI 翻译中…</span>
       </div>
       <!-- 书架视图 -->
-      <header id="shelf-header">
-        <div class="brand">PaperLite <span class="brand-sub">文献书架</span></div>
-        <input id="search" type="search" placeholder="搜索标题…" autocomplete="off" />
-        <button id="import-btn" class="primary">导入 PDF</button>
-      </header>
-      <main id="shelf" class="grid"></main>
-      <div id="empty-tip" hidden>
-        <div class="empty-icon">📄</div>
-        <p>书架还是空的，点右上角「导入 PDF」开始</p>
+      <div id="shelf-view">
+        <header id="shelf-header">
+          <div class="brand">PaperLite <span class="brand-sub">文献书架</span></div>
+          <div id="search-wrap">
+            <input id="search" type="search" placeholder="搜索标题、期刊、作者或关键词" autocomplete="off" />
+          </div>
+          <span class="spacer"></span>
+          <button id="ai-settings-btn" title="模型与论文信息查询的设置">模型设置</button>
+          <button id="import-btn" class="primary">导入 PDF</button>
+        </header>
+        <div id="shelf-body">
+          <nav id="sidebar" aria-label="分类">
+            <button id="cat-all" class="nav-item toggle-on" type="button"><span class="nav-name">全部论文</span><span class="count">0</span></button>
+            <button id="cat-none" class="nav-item" type="button"><span class="nav-name">未分类</span><span class="count">0</span></button>
+            <div class="nav-sep"></div>
+            <div id="cat-list"></div>
+            <button id="cat-add" class="nav-add" type="button">新建分类</button>
+          </nav>
+          <main id="shelf-main">
+            <div id="shelf-head"><h1 id="shelf-title">全部论文</h1><span id="shelf-sub"></span></div>
+            <div id="shelf" class="grid"></div>
+            <div id="empty-tip" hidden>
+              <p id="empty-title">书架还是空的</p>
+              <p id="empty-text">点右上角的「导入 PDF」，或者把 PDF 文件直接拖进这个窗口。</p>
+            </div>
+          </main>
+        </div>
+      </div>
+      <div id="hover-card" hidden></div>
+      <div id="popover" hidden></div>
+      <div id="drop-overlay" hidden>松开，把这些 PDF 导入书架</div>
+      <div id="toast" hidden></div>
+      <div id="ai-settings" hidden>
+        <div class="as-box" role="dialog" aria-modal="true" aria-labelledby="ai-settings-title">
+          <button id="ai-settings-close" type="button" title="关闭">✕</button>
+          <div id="ai-settings-body"></div>
+        </div>
       </div>
 
       <!-- 阅读器视图 -->
@@ -51,6 +79,7 @@
             <button id="font-dec" title="缩小字号">字−</button>
             <button id="font-inc" title="放大字号">字＋</button>
             <button id="notes-btn" title="笔记与高亮侧栏"><span>笔</span><i id="notes-count" class="badge">0</i></button>
+            <button id="chat-btn" class="chat-btn" title="与 AI 讨论这篇论文"><span>讨论</span></button>
             <button id="info-btn" title="论文信息（进度 / 阅读时长 / 导出引用）">ⓘ</button>
             <button id="settings-btn" title="阅读设置（主题 / 字体 / 行高 / 译文样式）">Aa</button>
           </div>
@@ -175,6 +204,32 @@
           </div>
           <div id="notes-list"></div>
         </aside>
+        <aside id="chat-panel" hidden aria-label="与 AI 讨论这篇论文">
+          <header class="chat-head">
+            <div class="chat-head-text">
+              <strong>讨论</strong>
+              <span id="chat-model" class="chat-model"></span>
+            </div>
+            <div class="chat-head-actions">
+              <button id="chat-new" class="ghost" type="button" title="开始一个新对话">新对话</button>
+              <button id="chat-history-btn" class="ghost" type="button" title="这篇论文的历史对话">历史</button>
+              <button id="chat-close" class="ghost" type="button" title="收起讨论面板">✕</button>
+            </div>
+          </header>
+          <div id="chat-history" class="chat-history" hidden></div>
+          <div id="chat-msgs" class="chat-msgs"></div>
+          <form id="chat-form" class="chat-form">
+            <div id="chat-quote" class="chat-quote" hidden>
+              <span class="chat-quote-text"></span>
+              <button type="button" class="chat-quote-x" title="取消引用">✕</button>
+            </div>
+            <div class="chat-input-row">
+              <textarea id="chat-input" rows="1" placeholder="问这篇论文的任何问题（Enter 发送，Shift+Enter 换行）"></textarea>
+              <button id="chat-send" class="primary" type="submit" title="发送">发送</button>
+              <button id="chat-stop" type="button" title="停止生成" hidden>停止</button>
+            </div>
+          </form>
+        </aside>
         <nav id="toc-panel" hidden>
           <div class="toc-head">目录</div>
           <div id="toc-list"></div>
@@ -190,6 +245,7 @@
           <button data-act="hl" title="划线高亮">🖍 高亮</button>
           <button data-act="note" title="高亮并写笔记">📝 笔记</button>
           <button data-act="copy" title="复制选中文本">⧉ 复制</button>
+          <button data-act="ask" title="就选中的这段内容问 AI">✦ 问 AI</button>
         </div>
         <div id="note-pop" hidden>
           <textarea id="note-text" placeholder="写下你的笔记…" rows="3"></textarea>
