@@ -783,3 +783,18 @@ adaptive fault diagnosis based on transf…`。
   没上色。
 - 没做的：按刊名搜 LetPub 要登录，没做；"真实鼠标拖放"测试要 Computer Use 插件，这次会话里没有启用。
   自动化学报在 ShowJCR 的 JCR 和分区表文件里都没有，只有 LetPub 页面上的 CiteScore 与 Scopus 分区。
+
+**拖入导入的验证（2026-12-17，v0.3.1）**
+
+真实的系统拖放（从资源管理器拖到窗口）要用 Computer Use 插件来做，那次会话的脚本宿主在插件启用之前就启动了，
+接不上，没有测到。改用调试协议的 `Input.dispatchDragEvent` 往隔离实例里送带真实路径的拖放事件：它走的是渲染层里
+和系统拖放同一条路（`dragenter` / `dragover` / `drop` 的处理、`dataTransfer.files`、`webUtils.getPathForFile`、
+导入的 IPC），只差系统层把文件交给 Chromium 那一步。打包版 v0.3.1 实测：单个 PDF → "导入了 1 篇"；一个重复的、
+一个新 PDF 加一个非 PDF → "导入了 1 篇；1 个文件已在书架中，跳过"；只拖非 PDF → "只支持拖入 PDF 文件"；全是重复的
+→ "1 个文件已在书架中，跳过"。
+
+查出并修了一个问题：拖放中途取消时 Chromium 不发 `dragleave`（页面只收到一个 `dragenter` 和一个 `dragover`），
+"松开导入"的遮罩会一直挂着。鼠标不动时 Chromium 也不发 `dragover`（4 秒里 0 个），所以不能用超时；现在改成
+一收到 `mousemove` 就收起遮罩（拖放进行中页面收不到 `mousemove`），`dragover` 时也把遮罩显示出来（取消之后在同一个
+位置再拖入时 Chromium 不再发 `dragenter`），拖放开始时顺手收起悬停的简介卡。还没验证的是真机上从资源管理器拖进
+窗口这一步，以及按 Esc 取消后的实际表现。

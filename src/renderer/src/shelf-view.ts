@@ -672,26 +672,36 @@ function initDrop(): void {
   let depth = 0
   const overlay = $('#drop-overlay')
   const hasFiles = (e: DragEvent): boolean => Array.from(e.dataTransfer?.types ?? []).includes('Files')
+  const endDrag = (): void => {
+    depth = 0
+    overlay.hidden = true
+  }
   window.addEventListener('dragenter', (e) => {
     if (!hasFiles(e)) return
     e.preventDefault()
     depth++
+    // 拖文件的时候不留着简介卡，遮罩下面清清爽爽的
+    hideHover()
     overlay.hidden = false
   })
   window.addEventListener('dragover', (e) => {
-    if (hasFiles(e)) e.preventDefault()
+    if (!hasFiles(e)) return
+    e.preventDefault()
+    // 一般 dragenter 已经把遮罩显示了；上一次拖放中途取消后 Chromium 不再发 dragenter，这里补一次
+    overlay.hidden = false
   })
   window.addEventListener('dragleave', () => {
-    if (--depth <= 0) {
-      depth = 0
-      overlay.hidden = true
-    }
+    if (--depth <= 0) endDrag()
+  })
+  // 拖放中途取消（按 Esc）时 Chromium 不发 dragleave，遮罩会一直挂着。
+  // 拖放进行中页面收不到 mousemove，所以一有 mousemove 就说明拖放已经结束了
+  window.addEventListener('mousemove', () => {
+    if (depth > 0) endDrag()
   })
   window.addEventListener('drop', async (e) => {
     if (!hasFiles(e)) return
     e.preventDefault()
-    depth = 0
-    overlay.hidden = true
+    endDrag()
     const paths = Array.from(e.dataTransfer?.files ?? [])
       .map((f) => window.paperlite.pathForFile(f))
       .filter((p) => /\.pdf$/i.test(p))
