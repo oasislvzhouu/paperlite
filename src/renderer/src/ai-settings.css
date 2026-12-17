@@ -122,8 +122,25 @@ select.as-input { padding-right: 28px; text-overflow: ellipsis; }
 .as-key { margin-right: 8px; color: var(--accent); font-size: 12px; white-space: nowrap; }
 .as-key.none { color: var(--muted); }
 
+/* 期刊数据：导入了的文件，一个一块 */
+.as-files { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
+.as-files .as-empty { width: 100%; box-sizing: border-box; }
+.as-file {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12.5px;
+}
+.as-file-name { font-weight: 600; }
+.as-file-n { color: var(--muted); font-variant-numeric: tabular-nums; }
+
 .as-test { margin-top: 4px; font-size: 12.5px; }
 .as-result { font-size: 12.5px; color: var(--muted); }
+.as-inline .as-result { min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
 .as-result.ok { color: #2fb38a; }
 .as-result.bad { color: var(--danger); }
 

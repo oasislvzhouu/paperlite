@@ -60,6 +60,101 @@ export interface OcrProgress {
   total: number
 }
 
+/* ── 期刊指标 ── */
+
+/** 一张分区表里的一行：大类分区、小类分区、是不是 Top 期刊 / 综述期刊 */
+export interface JournalZone {
+  /** 表名："新锐期刊分区表" / "期刊分区表（中科院分区表）" */
+  table: string
+  /** 版本："2026年3月发布"、"2025年3月升级版"，导入的文件是年份 */
+  edition: string
+  major: string | null
+  /** 大类分区："1区" … "4区" */
+  majorZone: string | null
+  top: boolean | null
+  review: boolean | null
+  minors: JournalMinor[]
+}
+
+export interface JournalMinor {
+  name: string
+  zone: string | null
+}
+
+/** JCR：影响因子和它在每个学科里的分区、排名 */
+export interface JcrEntry {
+  year: string
+  impactFactor: number | null
+  categories: Array<{ category: string; quartile: string | null; rank: string | null }>
+}
+
+/** 一本期刊的指标，由几路数据合成：LetPub 的公开页面、用户导入的数据文件（JCR、分区表、CCF）、
+ *  可选的 EasyScholar 接口。随元数据一起返回给界面，不单独存 */
+export interface JournalInfo {
+  /** none 还不知道期刊的 ISSN；pending 知道了但还没查；其余三种是上次查 LetPub 的结果 */
+  state: 'none' | 'pending' | 'ok' | 'not_found' | 'error'
+  name: string | null
+  letpubId: number | null
+  /** 中科院分区表（最新的一版） */
+  cas: JournalZone | null
+  /** 新锐期刊分区表（2026 年起发布） */
+  xr: JournalZone | null
+  jcr: JcrEntry | null
+  /** 影响因子：有导入的 JCR 数据时是精确值，否则是 LetPub 列表页上的一位小数（approx） */
+  impactFactor: number | null
+  impactFactorApprox: boolean
+  /** 五年影响因子 */
+  if5: number | null
+  hIndex: number | null
+  citeScore: number | null
+  sjr: number | null
+  snip: number | null
+  scopus: Array<{ subject: string; quartile: string; rank: string }>
+  /** 自引率（百分数） */
+  selfCite: number | null
+  /** 年文章数 */
+  perYear: number | null
+  /** Gold OA 文章占比（百分数） */
+  goldOa: number | null
+  /** Yes / No / 混合OA */
+  oa: string | null
+  /** 收录类型：SCIE / SSCI / ESCI / AHCI … */
+  indexed: string | null
+  /** CCF 推荐等级，如 "A类"、"T1" */
+  ccf: string | null
+  /** 期刊分区表预警名单里的说明；"不在预警名单中" 表示没有 */
+  warning: string | null
+  /** LetPub 上的研究方向 */
+  field: string | null
+  publisher: string | null
+  country: string | null
+  /** 用到了哪些数据来源："LetPub"、"JCR 2025"、"中科院分区 2025"、"新锐分区 2026"、"CCF 2026" */
+  source: string[]
+  /** 上次查 LetPub 的时间 */
+  fetchedAt: string | null
+  error: string | null
+}
+
+/** 导入的数据文件概况（设置界面显示用） */
+export interface JcrFileStatus {
+  kind: 'jcr' | 'cas' | 'xr' | 'ccf'
+  year: string
+  rows: number
+  /** CCF 目录是国际的还是中文的；其它文件为空串 */
+  scope: '' | 'intl' | 'zh'
+}
+
+export interface JcrStatus {
+  files: JcrFileStatus[]
+  /** 最近一次从 LetPub 查到数据的时间 */
+  letpubAt: string | null
+}
+
+export interface JcrImportResult {
+  /** 每个文件的结果；没识别出的格式在 error 里说明 */
+  files: Array<{ name: string; kind?: JcrFileStatus['kind']; year?: string; rows?: number; error?: string }>
+}
+
 /* ── 论文元数据、分类、AI 助手 ── */
 
 /** 一篇论文的元数据：联网查到的（Crossref / OpenAlex）、从 PDF 里取的、以及 AI 生成的
@@ -75,6 +170,8 @@ export interface PaperMeta {
   title_en: string | null
   journal: string | null
   issn: string | null
+  /** 期刊的全部 ISSN（印刷版、电子版），查期刊指标用 */
+  issns: string[]
   publisher: string | null
   year: string | null
   authors: string[]
@@ -83,9 +180,9 @@ export interface PaperMeta {
   abstract: string | null
   keywords: string[]
   impact_factor: number | null
-  /** JCR 分区（Q1–Q4），要有 EasyScholar 密钥才查得到 */
+  /** JCR 分区（Q1–Q4）：配了 EasyScholar 密钥才有；导入数据文件的在 journal.jcr 里 */
   jcr_quartile: string | null
-  /** 中科院分区（1 区–4 区），要有 EasyScholar 密钥才查得到 */
+  /** 中科院分区（1 区–4 区）：配了 EasyScholar 密钥才有；其它来源在 journal.cas 里 */
   cas_zone: string | null
   /** 其它收录与评级：EI、CCF、北大核心、Top 期刊…… */
   zone_tags: string[]
@@ -101,6 +198,8 @@ export interface PaperMeta {
   summary_at: string | null
   /** 正在后台生成的部分（不存库，返回给界面时临时带上） */
   busy?: { title: boolean; summary: boolean }
+  /** 期刊的分区、影响因子等指标（不存库，读的时候按 ISSN 现合成） */
+  journalInfo?: JournalInfo | null
 }
 
 /** 书架条目 = 阅读记录 + 元数据 + 所属分类 */

@@ -6,6 +6,7 @@ import { registerAiSettingsIpc } from './ai-settings'
 import { registerChatIpc } from './chat'
 import { getDb, thumbPath } from './db'
 import { importPdfFiles, libraryChanged, registerLibraryIpc } from './library'
+import { registerJournalIpc } from './journal-import'
 import { aiBusy, registerMetaIpc } from './meta'
 import { ocrDetectPages, ocrRecognize, ocrStatus } from './ocr'
 import { deleteReadingExtras, listShelf } from './shelf'
@@ -13,11 +14,12 @@ import { explainImage, llmStatus, parsePageFormulas, recognizeFormula, translate
 import type { ImportResult, OpenReadingResult, OcrProgress, OcrRecognizeResult, ReadingMeta, ShelfItem } from '../shared/types'
 
 export function registerIpc(): void {
-  // 分类、元数据、AI 讨论与模型设置的接口分散在各自的模块里
+  // 分类、元数据、AI 讨论、模型设置与期刊指标的接口分散在各自的模块里
   registerLibraryIpc()
   registerMetaIpc()
   registerChatIpc()
   registerAiSettingsIpc()
+  registerJournalIpc()
 
   ipcMain.handle('library:list', (): ShelfItem[] => {
     const rows = listShelf().map((r) => (r.meta ? { ...r, meta: { ...r.meta, busy: aiBusy(r.id) } } : r))

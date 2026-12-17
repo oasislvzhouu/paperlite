@@ -9,6 +9,8 @@ import type {
   ChatSendResult,
   ChatSummary,
   ImportResult,
+  JcrImportResult,
+  JcrStatus,
   OcrProgress,
   OcrRecognizeResult,
   OpenReadingResult,
@@ -128,6 +130,12 @@ const api = {
     ipcRenderer.on('meta:updated', listener as never)
     return () => ipcRenderer.removeListener('meta:updated', listener as never)
   },
+  /** 重新查这本期刊（LetPub 上没查到、或者出错之后） */
+  refreshJournal: (readingId: number): Promise<PaperMeta | null> => ipcRenderer.invoke('journal:refresh', readingId),
+  /** 导入了哪些期刊数据文件 */
+  jcrStatus: (): Promise<JcrStatus> => ipcRenderer.invoke('jcr:status'),
+  /** 导入期刊数据文件（JCR、分区表、CCF 目录的 CSV）。不给路径就弹文件选择框 */
+  jcrImport: (paths?: string[]): Promise<JcrImportResult> => ipcRenderer.invoke('jcr:import', paths),
 
   /* ── 与 AI 讨论论文 ── */
   listChats: (readingId: number): Promise<ChatSummary[]> => ipcRenderer.invoke('chat:list', readingId),

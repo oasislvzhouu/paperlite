@@ -8,8 +8,11 @@
 - 书架：每篇论文是一张卡片（首页缩略图、标题、中文标题、期刊与年份、阅读进度线）；
   **分类**（一篇可属多个分类，左侧栏筛选）；搜索可按标题、中文标题、期刊、作者、关键词
 - **论文信息**：导入后自动联网查 DOI、期刊、年份、作者、开放获取、被引次数、关键词（Crossref、OpenAlex）；
-  鼠标停在卡片上出一张简介卡，逐项列出这些信息和 AI 写的中文简介。期刊分区、影响因子要另外配
-  EasyScholar 的免费密钥，见"模型与接口设置"
+  鼠标停在卡片上出一张简介卡，逐项列出这些信息和 AI 写的中文简介
+- **期刊分区与影响因子**：不用登录、不用密钥。导入论文后拿期刊的 ISSN 去
+  [LetPub](https://www.letpub.com.cn) 的公开页面查，简介卡上显示中科院分区、新锐期刊分区（各带大类、
+  小类、是否 Top 期刊）、影响因子、五年影响因子、CiteScore、h 指数、自引率、年文章数、收录类型（SCIE 等）、
+  Scopus 分区、是否在预警名单里。JCR 分区（Q1–Q4）、精确的影响因子和 CCF 等级要另外导入数据文件，见"模型与接口设置"
 - 阅读器（原版模式）：pdf.js 渲染、翻页（按钮/键盘）、缩放（按钮/Ctrl+滚轮）、适应宽度
 - **重排引擎（排版模式）**：PDF 固定版面 → 流式排版文章视图
   - 文本抽取 → 行重建（基线聚类 + 栏间距水平切分）→ 双栏检测与阅读顺序 →
@@ -42,9 +45,14 @@
   「讨论与简介」和「标题翻译」可以各选一套模型。可以取模型的可用列表、测试连接。
   请求走 OpenAI 兼容的 `/chat/completions`，流式输出；智谱、DeepSeek、Kimi 的思考强度默认调到最低档。
 - **段落翻译**：阅读器里「译」按钮的配置，和 AI 助手互不影响（Anthropic 兼容接口）。
-- **论文信息查询**（可选）：期刊名、开放获取、被引次数不需要密钥。期刊分区和影响因子只在
-  [EasyScholar 开放接口](https://www.easyscholar.cc/console/user/open) 有（免费申请一个密钥填进来，
-  简介卡上就显示中科院分区、JCR 分区、影响因子和 EI / CCF 等收录）。OpenAlex 的密钥也是可选的，
+- **期刊数据**：分区、影响因子、收录情况自动查，不需要配置——拿期刊的 ISSN 去 LetPub 的公开页面看
+  （不登录；两次请求至少隔 5 秒；按期刊缓存 30 天）。LetPub 要登录才给的两样——JCR 分区和精确的影响因子——
+  不去取，改为导入数据文件补上：在 [ShowJCR](https://github.com/hitfyd/ShowJCR) 仓库的
+  「中科院分区表及JCR原始数据文件」目录里下载 CSV（`JCR20xx`、`FQBJCR20xx`、`XR20xx`、`CCF20xx` 等），
+  在「期刊数据」里点「导入数据文件…」。导入后简介卡上多出 JCR 各学科的分区与排名、精确的影响因子和 CCF 等级。
+  这些数据文件是 Clarivate、中科院等机构的专有数据，不随应用分发，只存在你自己的数据库里。
+- **论文信息查询**（可选）：[EasyScholar 开放接口](https://www.easyscholar.cc/console/user/open) 的密钥
+  （免费申请）填进来会多一项 JCR 分区和 EI、北大核心这些标记。OpenAlex 的密钥也是可选的，
   不填时它与同一网络的人共用一份很小的每日额度，用完了只是少一路补充，不影响其它信息。
 
 哪些内容会发到哪里：
@@ -52,6 +60,7 @@
 | 内容 | 去向 |
 |---|---|
 | PDF 里的 DOI、首页标题 | Crossref、OpenAlex（查出版信息） |
+| 期刊的 ISSN | LetPub（查分区、影响因子、收录情况） |
 | 期刊名 | EasyScholar（仅在配了它的密钥时） |
 | 论文标题 | 所配的模型（翻译中文标题） |
 | 摘要，没有摘要时是论文开头约 5000 字 | 所配的模型（写简介） |
@@ -99,6 +108,9 @@ src/
 ├─ main/        主进程：窗口、better-sqlite3、IPC、paperlite:// 自定义协议（PDF/缩略图安全分发）
 │                ocr-worker：扫描件文字识别的后台线程（ocr-core 预处理/后处理，ocr-pdf 判页与渲染）
 │                meta：认 DOI 和标题、查 Crossref / OpenAlex / EasyScholar、后台排队做标题翻译和简介
+│                net：带硬超时的联网请求（直连不通再走系统代理）
+│                journal：按 ISSN 查 LetPub 的公开页面（排队限速、按期刊缓存）；letpub-parse：解析搜索页和详情页
+│                jcr-files / journal-merge / journal-import：解析导入的数据文件（JCR、分区表、CCF）、与 LetPub 的数据合并
 │                ai：OpenAI 兼容的大模型客户端（流式输出）；chat：讨论记录的存取与流式转发
 │                ai-settings：模型配置与密钥的读写（密钥只在主进程）；shelf：书架、分类、元数据的读写
 ├─ preload/     contextBridge 单一出口 window.paperlite
@@ -139,7 +151,7 @@ npm run dist
 
 `%APPDATA%/paperlite/`：`paperlite.db`（SQLite）、`library/`（PDF 文件，按 sha256 命名）、`thumbs/`（首页缩略图）、`ocr-models/`（自动下载的识别模型，如果 `resources/ocr/` 里没有）、`settings.json`（模型配置和密钥）、`trash/`（移出书架的 PDF 放在这里）。
 
-`paperlite.db` 里按论文存的有：识别结果 `ocr_pages`（按 PDF 的 SHA-256 索引）、出版信息与简介 `paper_meta`、分类 `categories` / `reading_categories`、讨论记录 `chats` / `chat_messages`，以及高亮 `highlights`。移出书架时这些跟着删除；`ocr_pages` 和段落译文 `translations` 按内容索引，保留下来下次还能用。
+`paperlite.db` 里按论文存的有：识别结果 `ocr_pages`（按 PDF 的 SHA-256 索引）、出版信息与简介 `paper_meta`、分类 `categories` / `reading_categories`、讨论记录 `chats` / `chat_messages`，以及高亮 `highlights`。移出书架时这些跟着删除；`ocr_pages` 和段落译文 `translations` 按内容索引，保留下来下次还能用。另外两张表按期刊存、不跟着论文删除：`journal_cache`（从 LetPub 查到的分区和指标，按 ISSN）和 `journal_rows`（导入的数据文件）。
 
 ## 路线图
 
@@ -147,5 +159,5 @@ npm run dist
 - [x] Phase 2 重排引擎（自研：pdf.js 文本抽取 + 栏/段落重建）
 - [x] Phase 3 标注与笔记
 - [x] Phase 4 AI 研读（段落翻译、与 AI 讨论论文、论文简介与中文标题）
-- [ ] Phase 5 文献元数据（已接 Crossref / OpenAlex / EasyScholar；arXiv、Zotero 未做）
+- [ ] Phase 5 文献元数据（已接 Crossref / OpenAlex / EasyScholar / LetPub，可导入 JCR 与分区表数据文件；arXiv、Zotero 未做）
 - [ ] Phase 6 账号与同步后端

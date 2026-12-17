@@ -1,9 +1,10 @@
 /** 书架相关的数据读写：论文列表（带元数据与分类）、分类、论文元数据、讨论记录 */
 import type { Category, ChatMessage, ChatSummary, PaperMeta, ShelfItem } from '../shared/types'
 import { getDb } from './db'
+import { journalInfoFor, issnKeys } from './journal'
 
 const META_COLS = [
-  'doi', 'title', 'title_zh', 'title_en', 'journal', 'issn', 'publisher', 'year', 'authors', 'is_oa', 'oa_url',
+  'doi', 'title', 'title_zh', 'title_en', 'journal', 'issn', 'issns', 'publisher', 'year', 'authors', 'is_oa', 'oa_url',
   'abstract', 'keywords', 'impact_factor', 'jcr_quartile', 'cas_zone', 'zone_tags', 'cited_by', 'field', 'summary',
   'lookup_status', 'lookup_error', 'lookup_at', 'summary_at'
 ] as const
@@ -11,11 +12,12 @@ type MetaCol = (typeof META_COLS)[number]
 export type MetaPatch = Partial<Record<MetaCol, unknown>>
 
 /** 存成 JSON 字符串的那几列 */
-const JSON_COLS = ['authors', 'keywords', 'zone_tags'] as const
-interface MetaRow extends Omit<PaperMeta, (typeof JSON_COLS)[number] | 'is_oa' | 'busy'> {
+const JSON_COLS = ['authors', 'keywords', 'zone_tags', 'issns'] as const
+interface MetaRow extends Omit<PaperMeta, (typeof JSON_COLS)[number] | 'is_oa' | 'busy' | 'journalInfo'> {
   authors: string | null
   keywords: string | null
   zone_tags: string | null
+  issns: string | null
   is_oa: number | null
 }
 
@@ -33,8 +35,14 @@ const rowToMeta = (row: MetaRow): PaperMeta => ({
   authors: parseList(row.authors),
   keywords: parseList(row.keywords),
   zone_tags: parseList(row.zone_tags),
+  // 升级前导入的论文只有一列 issn
+  issns: parseList(row.issns).length > 0 || !row.issn ? parseList(row.issns) : issnKeys([row.issn]),
   is_oa: row.is_oa === null ? null : row.is_oa !== 0
 })
+
+/** 期刊指标按 ISSN 现合成后挂上去（不存库） */
+export const withJournal = (m: PaperMeta): PaperMeta =>
+  m.issns.length > 0 ? { ...m, journalInfo: journalInfoFor(m.issns, m.journal) } : m
 
 const toDb = (v: unknown): string | number | null => {
   if (v === null) return null
@@ -48,7 +56,7 @@ const toDb = (v: unknown): string | number | null => {
 export function listShelf(): ShelfItem[] {
   const db = getDb()
   const metas = new Map<number, PaperMeta>()
-  for (const row of db.prepare('SELECT * FROM paper_meta').all() as MetaRow[]) metas.set(row.reading_id, rowToMeta(row))
+  for (const row of db.prepare('SELECT * FROM paper_meta').all() as MetaRow[]) metas.set(row.reading_id, withJournal(rowToMeta(row)))
   const cats = new Map<number, number[]>()
   for (const r of db.prepare('SELECT reading_id, category_id FROM reading_categories ORDER BY category_id').all() as Array<{
     reading_id: number
@@ -66,7 +74,7 @@ export function listShelf(): ShelfItem[] {
 
 export function getMeta(readingId: number): PaperMeta | null {
   const row = getDb().prepare('SELECT * FROM paper_meta WHERE reading_id = ?').get(readingId) as MetaRow | undefined
-  return row ? rowToMeta(row) : null
+  return row ? withJournal(rowToMeta(row)) : null
 }
 
 /** 更新（或补建）一篇论文的元数据，只动给出的字段 */

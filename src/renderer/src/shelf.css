@@ -349,6 +349,36 @@
 .fact.wide { grid-column: 1 / -1; }
 .fact .k { color: var(--muted); flex: none; }
 .fact .v { min-width: 0; overflow-wrap: anywhere; }
+/* 期刊分区：每张分区表一行，分区用色块标出来（1 区 / Q1 红，往下依次橙、黄、灰） */
+.hc-zones { grid-column: 1 / -1; display: grid; gap: 5px; }
+.hz { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.hz-k { flex: none; min-width: 5.2em; color: var(--muted); }
+.zb {
+  flex: none;
+  min-width: 2.8em;
+  padding: 0 5px;
+  border-radius: 4px;
+  text-align: center;
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.zb.s1 { background: #c5442d; }
+.zb.s2 { background: #d4762c; }
+.zb.s3 { background: #b99227; }
+.zb.s4 { background: #868b94; }
+.zb.none { background: color-mix(in srgb, var(--text) 12%, transparent); color: var(--muted); font-weight: 500; }
+.hz-v { min-width: 0; overflow-wrap: anywhere; }
+.hz-sub { display: block; color: var(--muted); font-size: 12px; }
+.hz-ed { flex: none; margin-left: auto; padding-left: 10px; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.hz-note { color: var(--muted); font-size: 12px; }
+.hz-note .hc-act { margin-left: 6px; }
+.hz-warn { color: #c5442d; font-size: 12px; }
+/* 影响因子等一串数 */
+.hc-metrics { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 2px 14px; font-variant-numeric: tabular-nums; }
+.mx { white-space: nowrap; }
+.mx-k { margin-right: 4px; color: var(--muted); }
 .hc-kw { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
 .hc-sum {
   margin-top: 11px;

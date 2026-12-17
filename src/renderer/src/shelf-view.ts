@@ -4,7 +4,7 @@ import { openAiSettings } from './ai-settings-view'
 import { h, hoverDelay, type Point } from './dom'
 import { openReader } from './reader'
 import { generateThumb } from './thumb'
-import type { Category, ImportResult, ShelfItem } from '../../shared/types'
+import type { Category, ImportResult, JournalInfo, JournalZone, PaperMeta, ShelfItem } from '../../shared/types'
 
 const $ = <T extends HTMLElement>(sel: string): T => document.querySelector(sel) as T
 
@@ -159,25 +159,142 @@ const extLink = (text: string, url: string): Node => {
   return a
 }
 
+/* ── 期刊的分区与指标 ── */
+
+/** 分区标记的底色：1 区 / Q1 红，往下依次橙、黄、灰 */
+const zoneClass = (z: string | null): string => {
+  const n = /^([1-4])区$/.exec(z ?? '')?.[1] ?? /^q([1-4])$/i.exec(z ?? '')?.[1]
+  return n ? `s${n}` : 'none'
+}
+
+/** "ENGINEERING, MECHANICAL 工程：机械" 这种英文名在前、中文名在后的，取中文名；没有中文就原样 */
+const zhName = (name: string): string => /[\u3400-\u9fff][^A-Za-z]*$/.exec(name)?.[0]?.trim() || name
+const enName = (name: string): string => name.replace(/[\u3400-\u9fff][^A-Za-z]*$/, '').trim()
+
+/** "2025年3月升级版" → "2025 升级版"，"2026年3月发布" → "2026 发布"，"2025年" → "2025" */
+const editionLabel = (s: string): string => s.replace(/年\d+月/, ' ').replace(/年$/, '').trim()
+
+/** 数值原样显示，最多三位小数 */
+const fmtNum = (n: number): string => String(Number(n.toFixed(3)))
+
+/** 全大写的学科名改成首字母大写："ENGINEERING, MECHANICAL" → "Engineering, Mechanical" */
+const titleCase = (s: string): string => s.toLowerCase().replace(/(^|[\s,&/])[a-z]/g, (c) => c.toUpperCase())
+
+const badge = (z: string | null): Node => h('span', { class: `zb ${zoneClass(z)}` }, z ?? '未收录')
+
+const zoneRow = (label: string, z: JournalZone | null): Node => {
+  if (!z) return h('div', { class: 'hz' }, h('span', { class: 'hz-k' }, label), badge(null))
+  const minors = z.minors.filter((x) => x.zone)
+  return h('div', { class: 'hz' },
+    h('span', { class: 'hz-k' }, label),
+    badge(z.majorZone),
+    h('span', { class: 'hz-v' },
+      [z.major, z.top ? 'Top 期刊' : '', z.review ? '综述期刊' : ''].filter(Boolean).join(' · '),
+      minors.length ? h('span', { class: 'hz-sub' }, `小类 ${minors.map((x) => `${zhName(x.name)} ${x.zone}`).join('、')}`) : null),
+    h('span', { class: 'hz-ed' }, editionLabel(z.edition)))
+}
+
+/** JCR 的学科名在文件里只有英文：分区表的小类里中英文名都有，对得上的就写成中文 */
+function jcrRow(j: JournalInfo): Node {
+  const cats = j.jcr?.categories ?? []
+  const best = cats.reduce<string | null>((b, c) => (c.quartile && (!b || c.quartile < b) ? c.quartile : b), null)
+  const zh = new Map<string, string>()
+  for (const z of [j.xr, j.cas]) {
+    for (const mi of z?.minors ?? []) {
+      const en = enName(mi.name).toUpperCase()
+      if (en && en !== mi.name) zh.set(en, zhName(mi.name))
+    }
+  }
+  return h('div', { class: 'hz' },
+    h('span', { class: 'hz-k' }, 'JCR 分区'),
+    badge(best),
+    h('span', { class: 'hz-v' }, cats.length ? cats.map((c) => `${zh.get(c.category) ?? titleCase(c.category)}${c.rank ? ` ${c.rank}` : ''}`).join('、') : '未收录'),
+    h('span', { class: 'hz-ed' }, j.jcr?.year ?? ''))
+}
+
+async function requeryJournal(r: ShelfItem): Promise<void> {
+  await window.paperlite.refreshJournal(r.id)
+  await refreshShelf()
+}
+
+/** 三张分区表各一行。LetPub 上查到过（或者文件里有）才写"未收录"，没查之前不乱写 */
+function journalZones(r: ShelfItem): Node | null {
+  const m = r.meta
+  if (!m) return null
+  const j = m.journalInfo
+  if (!j) {
+    return m.journal
+      ? h('div', { class: 'fact wide dim' }, h('span', { class: 'k' }, '期刊分区'), h('span', { class: 'v' }, '没拿到期刊的 ISSN，查不了'))
+      : null
+  }
+  const listed = j.state === 'ok'
+  const rows: Node[] = []
+  if (j.cas || listed) rows.push(zoneRow('中科院分区', j.cas))
+  if (j.xr || listed) rows.push(zoneRow('新锐分区', j.xr))
+  if (j.jcr) rows.push(jcrRow(j))
+  else if (listed) rows.push(h('div', { class: 'hz' }, h('span', { class: 'hz-k' }, 'JCR 分区'), h('span', { class: 'dim', title: '在「设置 → 期刊数据」里导入 JCR 数据文件后显示' }, '导入 JCR 数据后显示')))
+  if (j.warning && j.warning !== '不在预警名单中') rows.push(h('div', { class: 'hz-warn' }, `期刊分区表预警：${j.warning}`))
+  const note =
+    j.state === 'pending' ? '正在查询期刊的分区和影响因子…'
+    : j.state === 'not_found' ? 'LetPub 上没有这本期刊'
+    : j.state === 'error' ? `期刊指标没查到（${j.error ?? '出错'}）`
+    : ''
+  if (note) rows.push(h('div', { class: 'hz-note' }, note, j.state === 'pending' ? null : actionBtn('重查', () => void requeryJournal(r))))
+  return rows.length ? h('div', { class: 'hc-zones' }, ...rows) : null
+}
+
+/** 影响因子等一串数，一行写完 */
+function metricsLine(m: PaperMeta): Node | null {
+  const j = m.journalInfo
+  if (!j) return typeof m.impact_factor === 'number' ? fact('影响因子', fmtNum(m.impact_factor)) : null
+  const parts: Node[] = []
+  const piece = (k: string, v: string, title = ''): Node => h('span', { class: 'mx', title }, h('span', { class: 'mx-k' }, k), v)
+  if (typeof j.impactFactor === 'number') {
+    const exact = j.jcr && typeof j.jcr.impactFactor === 'number'
+    parts.push(piece('影响因子', `${exact ? '' : '≈ '}${fmtNum(j.impactFactor)}${j.jcr ? `（${j.jcr.year}）` : ''}`,
+      exact ? 'JCR 数据文件里的值' : 'LetPub 列表页上公开的值，只到一位小数；导入 JCR 数据文件后有精确值'))
+  }
+  if (typeof j.if5 === 'number') parts.push(piece('五年 IF', j.if5.toFixed(2)))
+  if (typeof j.citeScore === 'number') parts.push(piece('CiteScore', fmtNum(j.citeScore), [typeof j.sjr === 'number' ? `SJR ${fmtNum(j.sjr)}` : '', typeof j.snip === 'number' ? `SNIP ${fmtNum(j.snip)}` : ''].filter(Boolean).join(' · ')))
+  if (typeof j.hIndex === 'number') parts.push(piece('h 指数', String(j.hIndex)))
+  if (typeof j.selfCite === 'number') parts.push(piece('自引率', `${fmtNum(j.selfCite)}%`))
+  if (typeof j.perYear === 'number') parts.push(piece('年文章', String(j.perYear)))
+  return parts.length ? h('div', { class: 'hc-metrics' }, ...parts) : null
+}
+
 function factsOf(r: ShelfItem): Node | null {
   const m = r.meta
   if (!m) return null
   const rows: Node[] = []
   if (m.journal) rows.push(fact('期刊', m.journal, true))
+  const zones = journalZones(r)
+  if (zones) rows.push(zones)
+  const metrics = metricsLine(m)
+  if (metrics) rows.push(metrics)
   if (m.year) rows.push(fact('年份', m.year))
-  if (typeof m.impact_factor === 'number') rows.push(fact('影响因子', m.impact_factor.toFixed(1)))
   if (typeof m.cited_by === 'number') rows.push(fact('被引', String(m.cited_by)))
-  if (m.journal) {
-    const zone = [m.cas_zone, m.jcr_quartile].filter(Boolean).join('，')
-    rows.push(
-      zone
-        ? fact('期刊分区', zone)
-        : h('div', { class: 'fact dim', title: '在设置里填 EasyScholar 开放接口的密钥后可以显示' }, h('span', { class: 'k' }, '期刊分区'), h('span', { class: 'v' }, '未查询'))
-    )
-  }
   if (typeof m.is_oa === 'boolean')
     rows.push(fact('开放获取', m.is_oa ? (m.oa_url ? extLink('是，可下载全文', m.oa_url) : '是') : '否'))
-  if (m.zone_tags.length) rows.push(fact('收录与评级', m.zone_tags.join('、'), true))
+  // 收录与评级：收录类型、CCF、Scopus、预警，加上 EasyScholar 给的标记
+  const j = m.journalInfo
+  const qs = j?.scopus.map((s) => s.quartile).filter((q): q is string => /^Q[1-4]$/.test(q)) ?? []
+  const tags = [
+    ...m.zone_tags,
+    j?.indexed ?? '',
+    j?.ccf ? `CCF ${j.ccf}` : '',
+    qs.length ? `Scopus ${qs.sort()[0]}${qs.length > 1 ? `（${qs.length} 个学科）` : ''}` : '',
+    j?.warning === '不在预警名单中' ? '不在预警名单' : ''
+  ].filter(Boolean)
+  if (tags.length > 0) {
+    const uniq = [...new Set(tags)]
+    const subjects = j?.scopus.map((s) => `${s.subject} ${s.quartile}，${s.rank}`).join('\n')
+    const notWarned = uniq.includes('不在预警名单')
+    const rest = uniq.filter((t) => t !== '不在预警名单')
+    rows.push(
+      h('div', { class: 'fact wide', title: subjects ? `Scopus 各学科：\n${subjects}` : '' },
+        h('span', { class: 'k' }, '收录与评级'),
+        h('span', { class: 'v' }, rest.join('、'), notWarned ? [rest.length > 0 ? '、' : '', h('span', { class: 'dim' }, '不在预警名单')] : null)))
+  }
   return rows.length ? h('div', { class: 'hc-facts' }, ...rows) : null
 }
 

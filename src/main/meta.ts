@@ -2,104 +2,22 @@
  * 论文元数据：从 PDF 里认出 DOI 和标题，联网查 Crossref / OpenAlex，再用 AI 写标题翻译和简介。
  *
  * 查询顺序：DOI → Crossref（题目、期刊、作者、年份、被引）+ OpenAlex（开放获取、摘要、关键词、学科）；
- * 没有 DOI 或对不上时，拿标题去 OpenAlex、Crossref 搜。期刊分区和影响因子不在这些免费接口里，
- * 要另外配 EasyScholar 的密钥（见 lookupZone）。连不上时记为 offline，下次启动再查。
+ * 没有 DOI 或对不上时，拿标题去 OpenAlex、Crossref 搜。期刊的分区、影响因子另走一路（见 journal.ts）：
+ * 拿期刊的 ISSN 去 LetPub 的公开页面查，再并上用户导入的数据文件；配了 EasyScholar 密钥的还能补 JCR 分区。
+ * 连不上时记为 offline，下次启动再查。
  */
-import { BrowserWindow, ipcMain, net } from 'electron'
+import { BrowserWindow, ipcMain } from 'electron'
 import { readFileSync } from 'node:fs'
 import type { PaperMeta } from '../shared/types'
 import { aiChat, extractJson } from './ai'
 import { resolveReadingById } from './db'
 import { readPdfHints, type PdfHints } from './pdf-hints'
+import { lookupJournal, issnKeys, startJournalJobs } from './journal'
+import { AnyRec, HttpFail, Offline, fetchAny, getJson, isOffline } from './net'
 import { aiPendingIds, getMeta, pendingMetaIds, updateMeta, type MetaPatch } from './shelf'
 import { loadSettings, profileFor } from './settings'
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type AnyRec = Record<string, any>
-
-const UA = {
-  'user-agent': 'PaperLite/0.2 (https://github.com/oasislvzhouu/paperlite)',
-  accept: 'application/json'
-}
-
 const now = (): string => new Date().toISOString()
-
-/** 接口回了，但状态码不对（404、超预算之类）；与"连不上"区分开 */
-class HttpFail extends Error {
-  constructor(
-    readonly status: number,
-    message: string
-  ) {
-    super(message)
-  }
-}
-
-/** 连不上（断网、超时、代理挂了）：下次可以再试 */
-class Offline extends Error {}
-
-/** 出错且不是接口明确回绝（404 之类）的，都算连不上 */
-const isOffline = (err: unknown): boolean => !(err instanceof HttpFail)
-
-const brief = (err: unknown): string => {
-  const e = err as { name?: string; message?: string; cause?: { code?: string } } | undefined
-  return e?.cause?.code ?? e?.name ?? String(err)
-}
-
-/** 给一次请求加硬超时：到点就按失败算，不管底下那次请求还有没有回音（系统代理挂起时 AbortSignal 不一定管用） */
-const withTimer = <T>(p: Promise<T>, ms: number, label: string): Promise<T> =>
-  new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Offline(`${label}超时`)), ms)
-    p.then(
-      (v) => {
-        clearTimeout(timer)
-        resolve(v)
-      },
-      (e) => {
-        clearTimeout(timer)
-        reject(e instanceof Error ? e : new Offline(String(e)))
-      }
-    )
-  })
-
-/** 走一条路取一次：直连，或者 Chromium 的网络栈（跟着系统代理设置走） */
-const via = (url: string, proxy: boolean, ms: number): Promise<Response> => {
-  const init = { headers: UA, signal: AbortSignal.timeout(ms) } as RequestInit
-  return withTimer(proxy ? net.fetch(url, init) : fetch(url, init), ms + 2000, proxy ? '系统代理' : '直连')
-}
-
-/** 先直连；偶发的连接被重置就立刻再试一次；还不通再走系统代理（开着 Clash 的人，国外接口有时只有代理能通）。
- *  大模型请求不走这里：那些是国内接口，直连就通，不该跟着系统代理绕一圈 */
-async function fetchAny(url: string, timeoutMs: number): Promise<Response> {
-  const host = new URL(url).host
-  const attempt = async (proxy: boolean): Promise<Response | Error> => {
-    try {
-      return await via(url, proxy, timeoutMs)
-    } catch (err) {
-      if (err instanceof HttpFail) throw err
-      return err instanceof Error ? err : new Offline(String(err))
-    }
-  }
-  const first = await attempt(false)
-  if (first instanceof Response) return first
-  // 超时就不再直连第二次了（白白多等一轮）；只有被重置、被拒这类立刻失败的才马上重试
-  let second: Response | Error = first
-  if (!(first instanceof Offline)) second = await attempt(false)
-  if (second instanceof Response) return second
-  console.warn(`[paperlite-meta] 直连 ${host} 不通（${brief(first)}${second === first ? '' : `，${brief(second)}`}），改走系统代理`)
-  const third = await attempt(true)
-  if (third instanceof Response) return third
-  throw new Offline(`连不上 ${host}（直连：${brief(first)}；系统代理：${brief(third)}）`)
-}
-
-async function getJson(url: string, timeoutMs = 10_000): Promise<AnyRec> {
-  const res = await fetchAny(url, timeoutMs)
-  if (!res.ok) {
-    // 404 是正常的"没查到"，别的状态码（限流、超预算）值得记一笔
-    if (res.status !== 404) console.warn(`[paperlite-meta] ${new URL(url).host} 回了 HTTP ${res.status}：${(await res.text().catch(() => '')).slice(0, 160)}`)
-    throw new HttpFail(res.status, `HTTP ${res.status}`)
-  }
-  return (await res.json()) as AnyRec
-}
 
 /* ── 标题比对 ── */
 
@@ -182,6 +100,7 @@ const fromCrossref = (m: AnyRec): MetaPatch => {
     title: firstStr(m.title) ?? firstStr(m.subtitle) ?? undefined,
     journal: firstStr(m['container-title']) ?? undefined,
     issn: firstStr(m.ISSN) ?? undefined,
+    issns: issnKeys(Array.isArray(m.ISSN) ? m.ISSN : []),
     publisher: typeof m.publisher === 'string' ? m.publisher : undefined,
     year: dp?.[0] ? String(dp[0]) : undefined,
     authors: authors.length ? authors : undefined,
@@ -218,6 +137,7 @@ const fromOpenAlex = (w: AnyRec): MetaPatch => {
     title: typeof name === 'string' && name.trim() ? name.trim() : undefined,
     journal: typeof src?.display_name === 'string' ? src.display_name : undefined,
     issn: src?.issn_l ?? firstStr(src?.issn) ?? undefined,
+    issns: issnKeys([src?.issn_l, ...(Array.isArray(src?.issn) ? src.issn : [])]),
     publisher: typeof src?.host_organization_name === 'string' ? src.host_organization_name : undefined,
     year: typeof w.publication_year === 'number' ? String(w.publication_year) : undefined,
     authors: Array.isArray(w.authorships)
@@ -319,7 +239,7 @@ export async function lookupMeta(readingId: number, opts: { refresh?: boolean } 
   if (opts.refresh && before) {
     // 重新查：清掉上次联网查到的内容（AI 写的简介跟着重做）
     updateMeta(readingId, {
-      doi: null, title_zh: null, title_en: null, journal: null, issn: null, publisher: null, year: null, authors: [], is_oa: null,
+      doi: null, title_zh: null, title_en: null, journal: null, issn: null, issns: [], publisher: null, year: null, authors: [], is_oa: null,
       oa_url: null, abstract: null, keywords: [], impact_factor: null, jcr_quartile: null, cas_zone: null, zone_tags: [],
       cited_by: null, field: null, summary: null, lookup_error: null
     })
@@ -437,9 +357,14 @@ export async function lookupMeta(readingId: number, opts: { refresh?: boolean } 
   })
   notify(readingId)
 
-  // 3) 期刊分区（要另外配密钥）
-  if (meta.journal) {
-    const zone = await attempt(() => lookupZone(meta.journal as string))
+  // 3) 期刊的分区、影响因子：拿 ISSN 去 LetPub 查（不用配置），并上导入的数据文件。
+  //    不等它：它有自己的队列（两次请求间隔 5 秒），查完会通知书架刷新；别耽误下面的标题翻译和简介。
+  //    期刊指标也不跟着这里的 offline 走：它有自己的缓存和重试
+  if (meta.issns.length > 0) void lookupJournal(meta.issns)
+  // 配了 EasyScholar 密钥的，用它补 JCR 分区（LetPub 的公开页面和导入的文件之外的一路）
+  const journalName = meta.journal
+  if (journalName && loadSettings().keys.easyscholar) {
+    const zone = await attempt(() => lookupZone(journalName))
     if (zone.value) updateMeta(readingId, zone.value)
   }
   // 4) 标题翻译与简介
@@ -449,7 +374,8 @@ export async function lookupMeta(readingId: number, opts: { refresh?: boolean } 
 
 /* ── 期刊分区 ── */
 
-/** EasyScholar 开放接口：期刊的分区、影响因子只在这里有（中科院和 JCR 的数据都不对外）。
+/** EasyScholar 开放接口：可选的一路。中科院分区和新锐分区已经从 LetPub 的公开页面查到，
+ *  这里查到的用来补 JCR 分区（Q1–Q4）和 EI、CCF、北大核心这些标记。
  *  密钥要用户在 easyscholar.cc 自己申请（免费），没配就跳过。接口限每秒 2 次 */
 async function lookupZone(journal: string): Promise<MetaPatch | null> {
   const key = loadSettings().keys.easyscholar
@@ -668,13 +594,15 @@ export function afterImport(ids: number[]): void {
   for (const id of ids) void enqueueMeta(id)
 }
 
-/** 启动后过几秒再补做：上次没查成的，以及查过但标题翻译、简介还缺的 */
+/** 启动后过几秒再补做：上次没查成的，以及查过但标题翻译、简介还缺的。元数据都过一遍之后，
+ *  再给升级前导入的论文补查期刊指标 */
 export function startMetaJobs(): void {
   setTimeout(() => {
     for (const id of pendingMetaIds()) void enqueueMeta(id)
     const backlog = aiPendingIds()
     console.log(`[paperlite-meta] 启动补做：${backlog.length} 篇缺标题翻译或简介，这次最多做 ${SUMMARY_BUDGET} 篇简介`)
     backlog.forEach((id, i) => runAi(id, i < SUMMARY_BUDGET))
+    void chain.then(() => startJournalJobs())
   }, 3000)
 }
 

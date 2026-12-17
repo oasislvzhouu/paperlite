@@ -74,6 +74,7 @@ export function initDb(): void {
       title_en      TEXT,
       journal       TEXT,
       issn          TEXT,
+      issns         TEXT,
       publisher     TEXT,
       year          TEXT,
       authors       TEXT,
@@ -123,7 +124,29 @@ export function initDb(): void {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_chat_messages_chat ON chat_messages(chat_id, id);
+    -- 期刊指标的缓存：按 ISSN 存，值是从 LetPub 公开页面解析出来的结果（JSON）。
+    -- 一本期刊的印刷版 ISSN、电子版 ISSN 各存一行，内容相同
+    CREATE TABLE IF NOT EXISTS journal_cache (
+      issn        TEXT PRIMARY KEY,
+      status      TEXT NOT NULL,
+      data        TEXT,
+      error       TEXT,
+      fetched_at  TEXT NOT NULL
+    );
+    -- 导入的期刊数据文件（JCR、中科院分区表、新锐分区表、CCF 目录），用户自己下载后导入。
+    -- key 是规范化的 ISSN；CCF 目录没有 ISSN，用 "name:" + 规范化刊名
+    CREATE TABLE IF NOT EXISTS journal_rows (
+      key         TEXT NOT NULL,
+      kind        TEXT NOT NULL,
+      scope       TEXT NOT NULL DEFAULT '',
+      year        TEXT NOT NULL,
+      data        TEXT NOT NULL,
+      PRIMARY KEY (key, kind, scope)
+    );
   `)
+  // 后来加的列：老库里没有就补上
+  const cols = new Set((db.prepare('PRAGMA table_info(paper_meta)').all() as Array<{ name: string }>).map((c) => c.name))
+  if (!cols.has('issns')) db.exec('ALTER TABLE paper_meta ADD COLUMN issns TEXT')
 }
 
 export function resolveReadingById(id: number): ReadingMeta | null {

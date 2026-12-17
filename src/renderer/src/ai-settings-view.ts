@@ -252,6 +252,40 @@ function renderMain(): void {
     return h('span', { class: 'as-inline' }, ctrl, configured ? clear : null)
   }
 
+  // 期刊数据：导入的数据文件列表（异步读），导入按钮和它的结果
+  const jcrList = h('div', { class: 'as-files' })
+  const importLine = h('span', { class: 'as-result' })
+  const loadStatus = async (): Promise<void> => {
+    const st = await window.paperlite.jcrStatus()
+    jcrList.replaceChildren(
+      ...(st.files.length
+        ? st.files.map((f) => h('div', { class: 'as-file' }, h('span', { class: 'as-file-name' }, fileLabel(f)), h('span', { class: 'as-file-n' }, `${f.rows.toLocaleString()} 条`)))
+        : [h('p', { class: 'as-empty' }, '还没有导入数据文件。')]))
+  }
+  void loadStatus().catch(() => {})
+  const importFiles = (): void => {
+    importLine.className = 'as-result'
+    importLine.textContent = ''
+    window.paperlite
+      .jcrImport()
+      .then((res) => {
+        const ok = res.files.filter((f) => !f.error)
+        const bad = res.files.filter((f) => f.error)
+        importLine.textContent = [
+          ok.length ? `导入成功：${ok.map((f) => `${fileLabel(f)}，${(f.rows ?? 0).toLocaleString()} 条`).join('；')}` : '',
+          bad.length ? `没能导入：${bad.map((f) => `${f.name}（${f.error}）`).join('；')}` : ''
+        ]
+          .filter(Boolean)
+          .join('。')
+        importLine.classList.add(bad.length ? 'bad' : 'ok')
+        if (ok.length > 0) void loadStatus().catch(() => {})
+      })
+      .catch((err) => {
+        importLine.textContent = err instanceof Error ? err.message : String(err)
+        importLine.classList.add('bad')
+      })
+  }
+
   const errorLine = h('span', { class: 'as-result bad' })
   const save = async (): Promise<void> => {
     errorLine.textContent = ''
@@ -289,15 +323,30 @@ function renderMain(): void {
       field('API Key', tKey, view.translate.hasKey ? '密钥已保存，留空表示不改动。' : '')
     ),
     section(
+      '期刊数据',
+      h('p', { class: 'as-hint' }, '期刊的分区、影响因子、收录情况会自动查：拿论文的 ISSN 去 LetPub 的公开页面看，不用登录，也不用密钥。'),
+      h('p', { class: 'as-hint' }, 'JCR 分区（Q1–Q4）、精确的影响因子和 CCF 等级要另外导入数据文件：在 ',
+        extLink('ShowJCR', 'https://github.com/hitfyd/ShowJCR'),
+        ' 仓库的「中科院分区表及JCR原始数据文件」目录里下载 CSV 文件，再点下面的按钮导入。文件只存在你自己的电脑上。'),
+      jcrList,
+      h('div', { class: 'as-inline' }, btn('导入数据文件…', importFiles), importLine)
+    ),
+    section(
       '论文信息查询',
-      h('p', { class: 'as-hint' }, '期刊名、开放获取、被引次数不需要密钥。期刊分区和影响因子只在 EasyScholar 有：',
+      h('p', { class: 'as-hint' }, '论文的题目、期刊、开放获取、被引次数不需要密钥。EasyScholar 的密钥可选：',
         extLink('申请一个免费的开放接口密钥', 'https://www.easyscholar.cc/console/user/open'),
-        '，填在下面，论文的简介卡上就会显示分区。OpenAlex 的密钥可选，填了它这一路补充来源更稳。'),
+        '，填在下面会多一项 JCR 分区和 EI、北大核心这些标记。OpenAlex 的密钥也可选，填了这一路补充来源更稳。'),
       field('EasyScholar 密钥', keyField('easyscholar', view.keys.easyscholar)),
       field('OpenAlex 密钥', keyField('openalex', view.keys.openalex))
     ),
     h('div', { class: 'as-foot' }, errorLine, h('span', { class: 'spacer' }), btn('取消', () => close()), btn('保存', () => void save(), 'primary'))
   )
+}
+
+/** 一个数据文件在列表里叫什么："中科院分区表 2025"、"CCF 推荐目录 2026（国际）" */
+function fileLabel(f: { kind?: string; year?: string; scope?: string }): string {
+  const name = { jcr: 'JCR（影响因子与 JCR 分区）', cas: '中科院分区表', xr: '新锐期刊分区表', ccf: 'CCF 推荐目录' }[f.kind ?? ''] ?? f.kind ?? '数据文件'
+  return `${name}${f.scope === 'intl' ? '（国际）' : f.scope === 'zh' ? '（中文）' : ''}${f.year ? ` ${f.year}` : ''}`
 }
 
 function close(): void {
