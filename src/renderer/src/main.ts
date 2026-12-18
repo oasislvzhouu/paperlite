@@ -20,8 +20,7 @@ async function warmupAllTranslations(): Promise<void> {
         await new Promise((r) => setTimeout(r, 5000))
         waited += 5000
       }
-      await prefetchTranslations(meta.id)
-      await new Promise((r) => setTimeout(r, 2000))
+      await queuePrefetch(meta.id, 2000)
     }
     console.log('[paperlite] 全局预翻译扫描完成，共', list.length, '篇')
   } catch (err) {
@@ -42,6 +41,18 @@ async function prefetchTranslations(id: number): Promise<void> {
   } catch (err) {
     console.warn('[paperlite] 预翻译排队失败（忽略）', err)
   }
+}
+
+/** 段落提取要把整篇 PDF 在渲染线程上同步排版一遍（一篇几百毫秒）：排成一条队，一篇一篇来，
+ *  篇与篇之间让出主线程一会儿，免得一次导入十来篇时界面连着卡住 */
+let prefetchQueue: Promise<void> = Promise.resolve()
+function queuePrefetch(id: number, gapMs = 150): Promise<void> {
+  const run = prefetchQueue.then(async () => {
+    await prefetchTranslations(id)
+    if (gapMs > 0) await new Promise((r) => setTimeout(r, gapMs))
+  })
+  prefetchQueue = run
+  return run
 }
 
 function init(): void {
@@ -78,7 +89,7 @@ function init(): void {
   })
   // 书架导入成功后（选文件或拖进来）后台预翻译
   window.addEventListener('pl:imported', (e) => {
-    for (const id of (e as CustomEvent<number[]>).detail) void prefetchTranslations(id)
+    for (const id of (e as CustomEvent<number[]>).detail) void queuePrefetch(id)
   })
   initAiSettings()
   initShelf()

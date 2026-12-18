@@ -1,6 +1,6 @@
 {
   "name": "paperlite",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "PaperLite — 轻量文献阅读器：排版阅读、扫描件识别、论文信息与 AI 讨论（Electron + pdf.js + MuPDF）",
   "main": "out/main/index.js",
   "license": "MIT",

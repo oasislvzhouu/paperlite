@@ -1585,7 +1585,8 @@ export function mergeVisualLines(lines: Line[], bodySize: number): void {
                 a.skip = true
                 const gi = group.indexOf(a)
                 if (gi >= 0) group.splice(gi, 1)
-                k--
+                // 这里原来有一句 k--：gp 是快照、a 还在里面，回退后同一个 a 会反复命中
+                // up，死循环（导入时后台预翻译遇到下沉首字就卡在这，整个界面冻住）
               }
               continue
             }
@@ -5937,6 +5938,9 @@ export async function extractReflowBlocksMupdf(
     }
     pageLines.push(lines)
     pageGeo.push(rawGeo)
+    // 整篇提取在渲染线程上是同步跑的（一篇十几页要零点几到两秒）：逐页让出主线程，
+    // 导入十来篇后后台预翻译时不至于把界面连着冻住
+    if (p + 1 < pages.length) await new Promise((r) => setTimeout(r, 0))
   }
   // 横向拉伸的字号校正要用同一字体在全篇的统计（见 calibrateFontStretch）：全篇取完后
   // 统一还原字号，再按还原后的字号重算各行的主字号、基线与行顶
