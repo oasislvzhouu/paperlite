@@ -537,3 +537,92 @@ a.ext:hover { text-decoration: underline; }
   .brand-sub { display: none; }
   #search-wrap { margin-left: 10px; }
 }
+
+/* ── 标题行的小按钮（选择、清空回收站） ── */
+#shelf-head { align-items: center; }
+#shelf-head .spacer { flex: 1; }
+.head-btn {
+  flex: none;
+  padding: 4px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.head-btn:hover { border-color: var(--accent); color: var(--text); }
+.head-btn.on { background: var(--accent-weak); border-color: transparent; color: var(--accent); font-weight: 600; }
+
+/* ── 多选 ── */
+/* 卡片左上角的勾选圈：选择状态下（或者这张选中了）才出现 */
+.card-check {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  background: rgba(0, 0, 0, 0.3);
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transition: opacity 0.12s;
+  pointer-events: none;
+}
+#shelf.selecting .card-check,
+.card.selected .card-check { opacity: 1; }
+.card.selected .thumb img { outline: 3px solid var(--accent); outline-offset: 3px; }
+.card.selected .card-check { background: var(--accent); border-color: var(--accent); }
+/* 回收站里的论文略暗一点 */
+.card.deleted .thumb img { filter: grayscale(0.5) brightness(0.82); }
+
+#sel-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  z-index: 96;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100vw - 32px);
+  padding: 7px 8px 7px 16px;
+  border-radius: 999px;
+  background: var(--raise);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--pop-shadow);
+  font-size: 13px;
+}
+#sel-count { margin-right: 8px; color: var(--muted); white-space: nowrap; }
+.sel-sep { width: 1px; height: 16px; background: var(--hairline); margin: 0 4px; flex: none; }
+#sel-bar button {
+  flex: none;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#sel-bar button:hover { background: var(--accent-weak); border: 0; }
+#sel-bar button.danger { color: var(--danger); }
+#sel-bar button.danger:hover { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+
+/* 悬停卡上的备注：保留换行，最多露四行（全文放在 title 里） */
+.hc-remark {
+  white-space: pre-line;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}

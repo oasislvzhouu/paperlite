@@ -119,7 +119,7 @@ let readSecsBase = 0
 let sessionStart = 0
 /** PDF 元数据（标题/作者/年份），供引用导出使用 */
 let pdfMeta: { title?: string; author?: string; created?: string } = {}
-let currentInfo: { title: string; page_count: number | null; size_bytes: number } | null = null
+let currentInfo: { id: number; title: string; page_count: number | null; size_bytes: number } | null = null
 
 const readTimeKey = (id: number): string => `pl.readtime.${id}`
 function loadReadSecs(id: number): number {
@@ -221,7 +221,7 @@ export async function openReader(id: number): Promise<void> {
     doc = await task!.promise
   }
   readingId = id
-  currentInfo = { title: info.title, page_count: doc.numPages, size_bytes: info.sizeBytes }
+  currentInfo = { id, title: info.title, page_count: doc.numPages, size_bytes: info.sizeBytes }
   readSecsBase = loadReadSecs(id)
   sessionStart = Date.now()
   try {
@@ -2549,6 +2549,12 @@ export function initReaderEvents(refreshShelf: () => void): void {
   })
   $('#copy-bibtex').addEventListener('click', () => void copyText(bibtex(), 'BibTeX 已复制'))
   $('#copy-endnote').addEventListener('click', () => void copyText(endnote(), 'EndNote 条目已复制'))
+  // GB/T 7714 用的是书架上查到的出版信息（卷、期、页码），在主进程里排好再写进剪贴板
+  $('#copy-gbt').addEventListener('click', async () => {
+    if (!currentInfo) return
+    const text = await window.paperlite.citeCopy([currentInfo.id], 'gbt7714')
+    showChip(text ? 'GB/T 7714 格式的参考文献已复制' : '这篇还没有出版信息，没有可复制的')
+  })
   $('#toc-btn').addEventListener('click', () => {
     const p = $('#toc-panel')
     p.hidden = !p.hidden

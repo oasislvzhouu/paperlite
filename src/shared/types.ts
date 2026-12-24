@@ -11,6 +11,10 @@ export interface ReadingMeta {
   added_at: string
   last_opened_at: string | null
   last_page: number
+  /** 不为空表示在回收站里（移出书架的时间，ISO 格式） */
+  deleted_at?: string | null
+  /** 这一篇的段落译文全部补齐过的时间；启动时的全局预翻译跳过这样的论文 */
+  warmed_at?: string | null
 }
 
 export interface ImportResult {
@@ -19,6 +23,8 @@ export interface ImportResult {
   duplicates: string[]
   /** 非 PDF 文件名 */
   invalid: string[]
+  /** 文件在回收站里：重新导入等于把它恢复回书架 */
+  restored: ReadingMeta[]
 }
 
 export interface OpenReadingResult {
@@ -174,6 +180,15 @@ export interface PaperMeta {
   issns: string[]
   publisher: string | null
   year: string | null
+  /** 完整的出版日期（2023-12-14；只知道年月时是 2025-03），引文里用 */
+  pub_date: string | null
+  /** 卷、期、页码或文章号。原样存成字符串（期可能是 "S1"） */
+  volume: string | null
+  issue: string | null
+  pages: string | null
+  url: string | null
+  /** 文献类型，决定引文里的标识（[J]、[C]、[D]……） */
+  pub_type: PubType | null
   authors: string[]
   is_oa: boolean | null
   oa_url: string | null
@@ -191,6 +206,8 @@ export interface PaperMeta {
   field: string | null
   /** AI 写的中文简介 */
   summary: string | null
+  /** 用户自己的备注（几条合在一起，空行分隔） */
+  remarks: string | null
   /** pending 还没查；ok 查到了；not_found 查不到；offline 断网或接口不通；failed 出错 */
   lookup_status: 'pending' | 'ok' | 'not_found' | 'offline' | 'failed'
   lookup_error: string | null
@@ -202,10 +219,88 @@ export interface PaperMeta {
   journalInfo?: JournalInfo | null
 }
 
-/** 书架条目 = 阅读记录 + 元数据 + 所属分类 */
+/** 文献类型 */
+export type PubType =
+  | 'journal' // 期刊论文 [J]
+  | 'conference' // 会议论文 [C]
+  | 'preprint' // 预印本
+  | 'thesis' // 学位论文 [D]
+  | 'book' // 专著 [M]
+  | 'chapter' // 专著里的析出文献 [M]//
+  | 'report' // 报告 [R]
+  | 'software' // 软件 [CP]
+  | 'webpage' // 网页等电子资源 [EB/OL]
+  | 'other' // 其它 [Z]
+
+/** 书架条目 = 阅读记录 + 元数据 + 所属分类 + 标签 */
 export interface ShelfItem extends ReadingMeta {
   meta: PaperMeta | null
   categoryIds: number[]
+  /** 标签：手动打的在前，来源自动带的在后 */
+  tags: string[]
+}
+
+/* ── 引文 ── */
+
+export type CiteStyle = 'gbt7714' | 'bibtex'
+
+/* ── 从 Zotero 导入 ── */
+
+/** 扫了一遍本机的 Zotero 库之后看到的东西 */
+export interface ZoteroScan {
+  ok: boolean
+  error?: string
+  dataDir: string
+  /** 用户库里的条目数（不含附件、笔记、订阅源里的条目） */
+  itemCount: number
+  /** 其中有 PDF 的 */
+  withPdf: number
+  /** PDF 文件个数（同一个文件的重复记录算一个） */
+  pdfCount: number
+  collectionNames: string[]
+  tagCount: number
+  /** Zotero 里 PDF 上的批注数、用户自己写的笔记数（这两样不搬，告诉用户一声） */
+  annotationCount: number
+  noteCount: number
+  items: ZoteroEntry[]
+}
+
+export interface ZoteroEntry {
+  /** Zotero 里这个条目的 key */
+  key: string
+  itemType: string
+  title: string
+  year: string | null
+  journal: string | null
+  pdfs: number
+  /** new 还没导入；on_shelf 书架上已有同一个文件（导入时只补充信息）；trashed 同一个文件在回收站里（导入时会恢复）；
+   *  imported 以前导入过；no_pdf 没有 PDF */
+  state: 'new' | 'on_shelf' | 'trashed' | 'imported' | 'no_pdf'
+  /** 对应的书架条目 */
+  readingIds: number[]
+  collections: string[]
+  tags: number
+}
+
+export interface ZoteroProgress {
+  done: number
+  total: number
+  title: string
+}
+
+export interface ZoteroImportResult {
+  imported: ReadingMeta[]
+  /** PDF 本来就在书架上、这次只补了元数据 / 分类 / 标签的条目 id */
+  merged: number[]
+  /** 没能导入的：文件名和原因 */
+  failed: string[]
+  /** 选了但没有 PDF 的条目标题 */
+  noPdf: string[]
+  alreadyImported: number
+  /** 新建的分类数、写进去的标签数（次）、恢复的阅读进度数 */
+  categories: number
+  tags: number
+  progress: number
 }
 
 export interface Category {

@@ -2,7 +2,8 @@ import { app, BrowserWindow, dialog, Menu, net, protocol } from 'electron'
 import type { MenuItemConstructorOptions } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { initDb, resolveReadingById, thumbPath } from './db'
+import { backupDatabase, initDb, lastBackupAt, resolveReadingById, thumbPath } from './db'
+import { purgeExpiredTrash } from './library'
 import { registerIpc } from './ipc'
 import { startMetaJobs } from './meta'
 
@@ -125,7 +126,8 @@ function registerPaperliteProtocol(): void {
       }
       if (u.hostname === 'pdf') {
         const row = resolveReadingById(id)
-        if (!row) return new Response('not found', { status: 404 })
+        // 回收站里的论文不给看（要先放回书架）
+        if (!row || row.deleted_at) return new Response('not found', { status: 404 })
         return withCors(await net.fetch(pathToFileURL(row.file_path).toString()))
       }
       return new Response('unknown host', { status: 404 })
@@ -136,13 +138,31 @@ function registerPaperliteProtocol(): void {
 }
 
 app.whenReady().then(() => {
-  initDb()
+  // 打开书架。库的版本比程序新、升级前备份不了、库坏了又没有备份：这几种情况不开窗口，把原因说清楚
+  let recovered: string | null = null
+  try {
+    recovered = initDb()
+  } catch (err) {
+    dialog.showErrorBox('PaperLite 打不开书架', err instanceof Error ? err.message : String(err))
+    app.exit(1)
+    return
+  }
   registerPaperliteProtocol()
   registerIpc()
   registerMenu()
   createWindow()
   // 启动后在后台补查论文信息、生成标题翻译和简介（冒烟模式不做，免得白发请求）
-  if (!process.argv.includes('--smoke')) startMetaJobs()
+  if (!process.argv.includes('--smoke')) {
+    startMetaJobs()
+    if (recovered) {
+      void dialog.showMessageBox({ type: 'warning', title: '书架已从备份恢复', message: recovered, buttons: ['确定'] })
+    }
+    // 每天把数据库备份一份（保留最近 7 份）；回收站里放满 30 天的清掉。都等窗口出来一会儿再做
+    setTimeout(() => {
+      if (Date.now() - lastBackupAt() > 20 * 3_600_000) backupDatabase('daily')
+    }, 15_000)
+    setTimeout(() => void purgeExpiredTrash(), 6_000)
+  }
 
   // 冒烟模式：启动 2 秒后自退，用于验证原生模块加载与窗口创建（CI/自动化）
   if (process.argv.includes('--smoke')) {

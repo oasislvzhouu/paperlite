@@ -8,6 +8,7 @@ import type {
   ChatMessage,
   ChatSendResult,
   ChatSummary,
+  CiteStyle,
   FetchEvent,
   FetchItem,
   FetchSettings,
@@ -23,7 +24,10 @@ import type {
   ShelfItem,
   UsagePrices,
   UsageRange,
-  UsageStats
+  UsageStats,
+  ZoteroImportResult,
+  ZoteroProgress,
+  ZoteroScan
 } from '../shared/types'
 
 /**
@@ -53,8 +57,9 @@ const api = {
     ipcRenderer.invoke('translations:get', texts, lang ?? 'zh-CN'),
   translationsPut: (items: Array<{ text: string; trans: string }>, lang?: string): Promise<boolean> =>
     ipcRenderer.invoke('translations:put', items, lang ?? 'zh-CN'),
-  translationsPrefetch: (texts: string[]): Promise<{ cached: number; queued: number }> =>
-    ipcRenderer.invoke('translations:prefetch', texts),
+  /** readingId 给了的话，这篇的译文全部补齐后主进程会记一笔，启动时的全局预翻译以后跳过它 */
+  translationsPrefetch: (texts: string[], readingId?: number): Promise<{ cached: number; queued: number }> =>
+    ipcRenderer.invoke('translations:prefetch', texts, readingId),
   /** 主进程翻译器空闲信号（全局预翻译排队时用于让路） */
   translatorBusy: (): Promise<boolean> => ipcRenderer.invoke('translator:busy'),
   /** 扫描件文字识别：哪些页要整页识别（页码从 1 起） */
@@ -120,6 +125,38 @@ const api = {
     const listener = (): void => cb()
     ipcRenderer.on('library:changed', listener as never)
     return () => ipcRenderer.removeListener('library:changed', listener as never)
+  },
+
+  /* ── 回收站 ── */
+  listTrash: (): Promise<ShelfItem[]> => ipcRenderer.invoke('library:listTrash'),
+  /** 从回收站放回书架 */
+  restoreReading: (id: number): Promise<boolean> => ipcRenderer.invoke('library:restore', id),
+  /** 彻底删掉回收站里的一篇（文件挪进数据目录的 trash，不直接删） */
+  purgeReading: (id: number): Promise<boolean> => ipcRenderer.invoke('library:purge', id),
+  /** 清空回收站，返回删掉的篇数 */
+  emptyTrash: (): Promise<number> => ipcRenderer.invoke('library:emptyTrash'),
+  /** 把几篇移出书架（进回收站），返回成功的篇数 */
+  deleteReadings: (ids: number[]): Promise<number> => ipcRenderer.invoke('library:deleteMany', ids),
+  /** 给几篇论文加进分类（多选时用） */
+  addCategoryToReadings: (readingIds: number[], ids: number[]): Promise<boolean> =>
+    ipcRenderer.invoke('category:addToReadings', readingIds, ids),
+
+  /* ── 引文 ── */
+  /** 几篇论文的参考文献表（按传入的顺序）。citeCopy 顺便写进剪贴板，返回生成的文字 */
+  citeText: (ids: number[], style: CiteStyle): Promise<string> => ipcRenderer.invoke('cite:text', ids, style),
+  citeCopy: (ids: number[], style: CiteStyle): Promise<string> => ipcRenderer.invoke('cite:copy', ids, style),
+
+  /* ── 从 Zotero 导入 ── */
+  /** Zotero 的数据目录在哪（没装 Zotero 或者找不到时为 null） */
+  zoteroDataDir: (): Promise<string | null> => ipcRenderer.invoke('zotero:dataDir'),
+  /** 扫一遍 Zotero 的库，每篇标出书架上有没有 */
+  zoteroScan: (dataDir?: string): Promise<ZoteroScan> => ipcRenderer.invoke('zotero:scan', dataDir),
+  zoteroImport: (dataDir: string, keys: string[], opts: { collections: boolean; tags: boolean; progress: boolean }): Promise<ZoteroImportResult> =>
+    ipcRenderer.invoke('zotero:import', dataDir, keys, opts),
+  onZoteroProgress: (cb: (p: ZoteroProgress) => void): (() => void) => {
+    const listener = (_e: unknown, p: ZoteroProgress): void => cb(p)
+    ipcRenderer.on('zotero:progress', listener as never)
+    return () => ipcRenderer.removeListener('zotero:progress', listener as never)
   },
   /** 分类有增删改（比如在别的入口改的），返回取消订阅函数 */
   onCategoriesChanged: (cb: () => void): (() => void) => {

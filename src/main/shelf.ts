@@ -4,8 +4,9 @@ import { getDb } from './db'
 import { journalInfoFor, issnKeys } from './journal'
 
 const META_COLS = [
-  'doi', 'title', 'title_zh', 'title_en', 'journal', 'issn', 'issns', 'publisher', 'year', 'authors', 'is_oa', 'oa_url',
-  'abstract', 'keywords', 'impact_factor', 'jcr_quartile', 'cas_zone', 'zone_tags', 'cited_by', 'field', 'summary',
+  'doi', 'title', 'title_zh', 'title_en', 'journal', 'issn', 'issns', 'publisher', 'year', 'pub_date', 'volume', 'issue',
+  'pages', 'url', 'pub_type', 'authors', 'is_oa', 'oa_url',
+  'abstract', 'keywords', 'impact_factor', 'jcr_quartile', 'cas_zone', 'zone_tags', 'cited_by', 'field', 'summary', 'remarks',
   'lookup_status', 'lookup_error', 'lookup_at', 'summary_at'
 ] as const
 type MetaCol = (typeof META_COLS)[number]
@@ -53,10 +54,21 @@ const toDb = (v: unknown): string | number | null => {
 
 /* ── 书架 ── */
 
-export function listShelf(): ShelfItem[] {
+/** 读一批论文（书架上的，或者回收站里的），带上元数据、分类、标签 */
+function loadItems(trashed: boolean): ShelfItem[] {
   const db = getDb()
+  const rows = db
+    .prepare(
+      `SELECT * FROM readings WHERE deleted_at IS ${trashed ? 'NOT ' : ''}NULL
+       ORDER BY (last_opened_at IS NULL), last_opened_at DESC, added_at DESC`
+    )
+    .all() as ShelfItem[]
+  if (rows.length === 0) return []
+  const ids = new Set(rows.map((r) => r.id))
   const metas = new Map<number, PaperMeta>()
-  for (const row of db.prepare('SELECT * FROM paper_meta').all() as MetaRow[]) metas.set(row.reading_id, withJournal(rowToMeta(row)))
+  for (const row of db.prepare('SELECT * FROM paper_meta').all() as MetaRow[]) {
+    if (ids.has(row.reading_id)) metas.set(row.reading_id, withJournal(rowToMeta(row)))
+  }
   const cats = new Map<number, number[]>()
   for (const r of db.prepare('SELECT reading_id, category_id FROM reading_categories ORDER BY category_id').all() as Array<{
     reading_id: number
@@ -66,10 +78,38 @@ export function listShelf(): ShelfItem[] {
     list.push(r.category_id)
     cats.set(r.reading_id, list)
   }
-  const rows = db
-    .prepare(`SELECT * FROM readings ORDER BY (last_opened_at IS NULL), last_opened_at DESC, added_at DESC`)
-    .all() as ShelfItem[]
-  return rows.map((r) => ({ ...r, meta: metas.get(r.id) ?? null, categoryIds: cats.get(r.id) ?? [] }))
+  const tags = new Map<number, string[]>()
+  // 手动打的排前面，各自按字母顺序
+  for (const r of db
+    .prepare('SELECT reading_id, tag FROM reading_tags ORDER BY kind, tag COLLATE NOCASE')
+    .all() as Array<{ reading_id: number; tag: string }>) {
+    const list = tags.get(r.reading_id) ?? []
+    list.push(r.tag)
+    tags.set(r.reading_id, list)
+  }
+  return rows.map((r) => ({
+    ...r,
+    deleted_at: r.deleted_at ?? null,
+    meta: metas.get(r.id) ?? null,
+    categoryIds: cats.get(r.id) ?? [],
+    tags: tags.get(r.id) ?? []
+  }))
+}
+
+export function listShelf(): ShelfItem[] {
+  return loadItems(false)
+}
+
+/** 回收站里的论文，最近移出的在前 */
+export function listTrash(): ShelfItem[] {
+  return loadItems(true)
+}
+
+/** 某几篇论文（不管在书架上还是回收站里），带上元数据、分类、标签 */
+export function loadItemsByIds(ids: number[]): ShelfItem[] {
+  const all = [...listShelf(), ...listTrash()]
+  const want = new Set(ids)
+  return all.filter((r) => want.has(r.id))
 }
 
 export function getMeta(readingId: number): PaperMeta | null {
@@ -91,13 +131,13 @@ export function updateMeta(readingId: number, patch: MetaPatch): PaperMeta {
   return getMeta(readingId) as PaperMeta
 }
 
-/** 还没有元数据、或上次没查成的论文 id */
+/** 还没有元数据、或上次没查成的论文 id（回收站里的不算） */
 export function pendingMetaIds(): number[] {
   return (
     getDb()
       .prepare(
         `SELECT r.id FROM readings r LEFT JOIN paper_meta m ON m.reading_id = r.id
-         WHERE m.reading_id IS NULL OR m.lookup_status IN ('pending', 'offline', 'failed')`
+         WHERE r.deleted_at IS NULL AND (m.reading_id IS NULL OR m.lookup_status IN ('pending', 'offline', 'failed'))`
       )
       .all() as Array<{ id: number }>
   ).map((r) => r.id)
@@ -108,11 +148,51 @@ export function aiPendingIds(): number[] {
   return (
     getDb()
       .prepare(
-        `SELECT reading_id FROM paper_meta
-         WHERE lookup_status != 'offline' AND (title_zh IS NULL OR title_en IS NULL OR summary IS NULL)`
+        `SELECT m.reading_id FROM paper_meta m JOIN readings r ON r.id = m.reading_id
+         WHERE r.deleted_at IS NULL AND m.lookup_status != 'offline' AND (m.title_zh IS NULL OR m.title_en IS NULL OR m.summary IS NULL)`
       )
       .all() as Array<{ reading_id: number }>
   ).map((r) => r.reading_id)
+}
+
+/** 查过元数据、有 DOI，但还没有卷期页码的论文 id（引文要用；升级前查的论文没有这几项） */
+export function biblioMissingIds(): number[] {
+  return (
+    getDb()
+      .prepare(
+        `SELECT m.reading_id FROM paper_meta m JOIN readings r ON r.id = m.reading_id
+         WHERE r.deleted_at IS NULL AND m.lookup_status = 'ok' AND m.doi IS NOT NULL
+           AND m.pages IS NULL AND m.volume IS NULL`
+      )
+      .all() as Array<{ reading_id: number }>
+  ).map((r) => r.reading_id)
+}
+
+/* ── 标签 ── */
+
+/** 替换一篇论文的标签。kind 0 是手动打的，1 是来源自动带的 */
+export function setReadingTags(readingId: number, tags: string[], kind = 0): void {
+  const db = getDb()
+  const tx = db.transaction(() => {
+    db.prepare('DELETE FROM reading_tags WHERE reading_id = ? AND kind = ?').run(readingId, kind)
+    const ins = db.prepare('INSERT OR IGNORE INTO reading_tags (reading_id, tag, kind) VALUES (?, ?, ?)')
+    for (const tag of [...new Set(tags.map((t) => t.trim()).filter(Boolean))]) ins.run(readingId, tag.slice(0, 60), kind)
+  })
+  tx()
+}
+
+/** 给几篇论文加标签，已有的不动。返回新加上的个数 */
+export function addReadingTags(readingId: number, tags: Array<{ tag: string; kind?: number }>): number {
+  const db = getDb()
+  const ins = db.prepare('INSERT OR IGNORE INTO reading_tags (reading_id, tag, kind) VALUES (?, ?, ?)')
+  return db.transaction(() => {
+    let n = 0
+    for (const t of tags) {
+      const tag = t.tag.trim().slice(0, 60)
+      if (tag) n += ins.run(readingId, tag, t.kind ?? 0).changes
+    }
+    return n
+  })()
 }
 
 /** 移出书架时把挂在阅读记录上的数据一并清掉（译文按原文哈希存，是共用的，不动） */
@@ -120,7 +200,7 @@ export function deleteReadingExtras(readingId: number): void {
   const db = getDb()
   const tx = db.transaction((id: number) => {
     db.prepare('DELETE FROM chat_messages WHERE chat_id IN (SELECT id FROM chats WHERE reading_id = ?)').run(id)
-    for (const t of ['chats', 'paper_meta', 'reading_categories', 'highlights', 'page_parses'])
+    for (const t of ['chats', 'paper_meta', 'reading_categories', 'reading_tags', 'zotero_items', 'highlights', 'page_parses'])
       db.prepare(`DELETE FROM ${t} WHERE reading_id = ?`).run(id)
   })
   tx(readingId)
@@ -182,6 +262,23 @@ export function setReadingCategories(readingId: number, ids: number[]): void {
     for (const cid of [...new Set(ids)]) ins.run(readingId, Number(cid))
   })
   tx()
+}
+
+/** 给几篇论文加上分类（原有的保留） */
+export function addReadingCategories(readingId: number, ids: number[]): void {
+  const db = getDb()
+  const ins = db.prepare('INSERT OR IGNORE INTO reading_categories (reading_id, category_id) VALUES (?, ?)')
+  const tx = db.transaction(() => {
+    for (const cid of ids) ins.run(readingId, Number(cid))
+  })
+  tx()
+}
+
+/** 按名字找分类，没有就新建 */
+export function ensureCategory(name: string): Category {
+  const clean = name.trim().slice(0, 40)
+  const found = getDb().prepare('SELECT * FROM categories WHERE name = ?').get(clean) as Category | undefined
+  return found ?? addCategory(clean)
 }
 
 /* ── 讨论记录 ── */

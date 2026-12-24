@@ -6,16 +6,20 @@ import { initReadPrefs } from './settings'
 import { initShelf, refreshShelf } from './shelf-view'
 import { initFetch } from './fetch-view'
 import { initUsage } from './usage-view'
+import { initZotero } from './zotero-view'
 
 // worker 生命周期统一由 worker-mgr.ts 管理
 
-/** 应用启动后全局预翻译：依次扫描书架全部文章，补全缺失译文（限速错峰） */
+/** 应用启动后全局预翻译：依次扫描书架上的文章，补全缺失译文（限速错峰）。
+ *  译文已经全部补齐过的（warmed_at 有值）跳过——书架大了以后，把它们每篇重排一遍查缓存是白费功夫 */
 async function warmupAllTranslations(): Promise<void> {
   try {
     // 等 5 秒让首屏/缩略图先跑；每篇之间歇 2 秒，避免抢占交互
     await new Promise((r) => setTimeout(r, 5000))
     const list = await window.paperlite.listReadings()
-    for (const meta of list) {
+    const todo = list.filter((meta) => !meta.warmed_at)
+    if (todo.length < list.length) console.log(`[paperlite] 全局预翻译：${list.length - todo.length} 篇的译文已齐，跳过`)
+    for (const meta of todo) {
       // 用户正在手动翻译时让路（至多等 3 分钟）
       let waited = 0
       while (await window.paperlite.translatorBusy() && waited < 180000) {
@@ -24,7 +28,7 @@ async function warmupAllTranslations(): Promise<void> {
       }
       await queuePrefetch(meta.id, 2000)
     }
-    console.log('[paperlite] 全局预翻译扫描完成，共', list.length, '篇')
+    console.log('[paperlite] 全局预翻译扫描完成，共', todo.length, '篇')
   } catch (err) {
     console.warn('[paperlite] 全局预翻译失败（忽略）', err)
   }
@@ -38,7 +42,7 @@ async function prefetchTranslations(id: number): Promise<void> {
     const texts = await extractReaderParagraphs(id)
     console.log(`[paperlite] 预翻译提取 id=${id}：${texts.length} 段，${Math.round(performance.now() - t0)}ms`)
     if (texts.length > 0) {
-      await window.paperlite.translationsPrefetch(texts)
+      await window.paperlite.translationsPrefetch(texts, id)
     }
   } catch (err) {
     console.warn('[paperlite] 预翻译排队失败（忽略）', err)
@@ -96,6 +100,7 @@ function init(): void {
   initAiSettings()
   initUsage()
   initFetch()
+  initZotero()
   initShelf()
   initReaderEvents(() => void refreshShelf())
   initReadPrefs()

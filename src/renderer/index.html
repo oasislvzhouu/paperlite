@@ -19,13 +19,13 @@
         <header id="shelf-header">
           <div class="brand">PaperLite <span class="brand-sub">文献书架</span></div>
           <div id="search-wrap">
-            <input id="search" type="search" placeholder="搜索标题、期刊、作者或关键词" autocomplete="off" />
+            <input id="search" type="search" placeholder="搜索标题、期刊、作者、关键词或标签" autocomplete="off" />
           </div>
           <span class="spacer"></span>
           <button id="usage-btn" title="大模型调用的用量统计">用量统计</button>
           <button id="fetch-btn" title="按 DOI、标题或链接下载论文（走学校 VPN）并导入">下载论文</button>
           <button id="ai-settings-btn" title="模型与论文信息查询的设置">模型设置</button>
-          <button id="import-btn" class="primary">导入 PDF</button>
+          <button id="import-btn" class="primary" title="导入 PDF 文件，或者把 Zotero 里的文献库搬过来">导入</button>
         </header>
         <div id="shelf-body">
           <nav id="sidebar" aria-label="分类">
@@ -34,15 +34,33 @@
             <div class="nav-sep"></div>
             <div id="cat-list"></div>
             <button id="cat-add" class="nav-add" type="button">新建分类</button>
+            <div class="nav-sep"></div>
+            <button id="cat-trash" class="nav-item" type="button" title="移出书架的论文在这里保留 30 天，之后清除"><span class="nav-name">回收站</span><span class="count">0</span></button>
           </nav>
           <main id="shelf-main">
-            <div id="shelf-head"><h1 id="shelf-title">全部论文</h1><span id="shelf-sub"></span></div>
+            <div id="shelf-head">
+              <h1 id="shelf-title">全部论文</h1><span id="shelf-sub"></span>
+              <span class="spacer"></span>
+              <button id="trash-empty" class="head-btn" type="button" title="彻底删掉回收站里的全部论文" hidden>清空回收站</button>
+              <button id="select-btn" class="head-btn" type="button" title="选几篇，一起复制参考文献、加进分类或移出书架">选择</button>
+            </div>
             <div id="shelf" class="grid"></div>
             <div id="empty-tip" hidden>
               <p id="empty-title">书架还是空的</p>
               <p id="empty-text">点右上角的「导入 PDF」，或者把 PDF 文件直接拖进这个窗口。</p>
             </div>
           </main>
+        </div>
+        <!-- 多选时浮在底部的一行操作 -->
+        <div id="sel-bar" hidden>
+          <span id="sel-count">已选 0 篇</span>
+          <button type="button" data-act="cite" title="按 GB/T 7714-2015 顺序编码制，带 [1] [2] 编号">复制参考文献表</button>
+          <button type="button" data-act="bibtex" title="每篇一条，引用键不重复">复制 BibTeX</button>
+          <button type="button" data-act="category">加入分类…</button>
+          <button type="button" data-act="trash" class="danger">移出书架</button>
+          <span class="sel-sep"></span>
+          <button type="button" data-act="select-all">全选</button>
+          <button type="button" data-act="cancel">取消</button>
         </div>
       </div>
       <div id="hover-card" hidden></div>
@@ -68,6 +86,13 @@
           <button id="fetch-close" type="button" title="关闭">✕</button>
           <h2 id="fetch-title">下载论文</h2>
           <div id="fetch-body"></div>
+        </div>
+      </div>
+      <div id="zotero" hidden>
+        <div class="zo-box" role="dialog" aria-modal="true" aria-labelledby="zotero-title">
+          <button id="zotero-close" type="button" title="关闭">✕</button>
+          <h2 id="zotero-title">从 Zotero 导入</h2>
+          <div id="zotero-body"></div>
         </div>
       </div>
 
@@ -190,6 +215,7 @@
           <div class="info-head"><span>论文信息</span><button id="info-close" title="关闭">✕</button></div>
           <div id="info-body"></div>
           <div class="info-actions">
+            <button id="copy-gbt" title="按 GB/T 7714-2015 格式的参考文献条目">复制 GB/T 7714</button>
             <button id="copy-bibtex" title="复制 BibTeX 条目">复制 BibTeX</button>
             <button id="copy-endnote" title="复制 EndNote 条目">复制 EndNote</button>
           </div>

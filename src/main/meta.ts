@@ -8,13 +8,13 @@
  */
 import { BrowserWindow, ipcMain } from 'electron'
 import { readFileSync } from 'node:fs'
-import type { PaperMeta } from '../shared/types'
+import type { PaperMeta, PubType } from '../shared/types'
 import { aiChat, extractJson } from './ai'
 import { resolveReadingById } from './db'
 import { readPdfHints, type PdfHints } from './pdf-hints'
 import { lookupJournal, issnKeys, startJournalJobs } from './journal'
 import { AnyRec, HttpFail, Offline, fetchAny, getJson, isOffline } from './net'
-import { aiPendingIds, getMeta, pendingMetaIds, updateMeta, type MetaPatch } from './shelf'
+import { aiPendingIds, biblioMissingIds, getMeta, pendingMetaIds, updateMeta, type MetaPatch } from './shelf'
 import { loadSettings, profileFor } from './settings'
 
 const now = (): string => new Date().toISOString()
@@ -86,6 +86,40 @@ const stripTags = (s: unknown): string | null => {
 
 /* ── 各接口的返回 → 元数据字段 ── */
 
+/** 出版日期（年-月-日，知道到哪一位写到哪一位） */
+const isoDate = (p: unknown): string | undefined => {
+  if (!Array.isArray(p) || !p[0]) return undefined
+  return p
+    .slice(0, 3)
+    .map((n: unknown, i: number) => (i === 0 ? String(n) : String(n).padStart(2, '0')))
+    .join('-')
+}
+
+/** Crossref 的类型 → 文献类型 */
+const PUB_TYPE_CR: Record<string, PubType> = {
+  'journal-article': 'journal',
+  'proceedings-article': 'conference',
+  'posted-content': 'preprint',
+  book: 'book',
+  monograph: 'book',
+  'edited-book': 'book',
+  'reference-book': 'book',
+  'book-chapter': 'chapter',
+  'reference-entry': 'chapter',
+  report: 'report',
+  'report-component': 'report',
+  software: 'software'
+}
+
+/** OpenAlex 的类型 → 文献类型。它的 "article" 分不清期刊论文和会议论文，不在这里定，留给 Crossref */
+const PUB_TYPE_OA: Record<string, PubType> = {
+  preprint: 'preprint',
+  dissertation: 'thesis',
+  book: 'book',
+  'book-chapter': 'chapter',
+  report: 'report'
+}
+
 const fromCrossref = (m: AnyRec): MetaPatch => {
   const dp = m.published?.['date-parts']?.[0] ?? m.issued?.['date-parts']?.[0] ?? null
   const authors = (Array.isArray(m.author) ? m.author : [])
@@ -103,6 +137,12 @@ const fromCrossref = (m: AnyRec): MetaPatch => {
     issns: issnKeys(Array.isArray(m.ISSN) ? m.ISSN : []),
     publisher: typeof m.publisher === 'string' ? m.publisher : undefined,
     year: dp?.[0] ? String(dp[0]) : undefined,
+    pub_date: isoDate(dp),
+    volume: firstStr([m.volume]) ?? undefined,
+    issue: firstStr([m.issue]) ?? undefined,
+    pages: firstStr([m.page, m['article-number']]) ?? undefined,
+    url: typeof m.URL === 'string' && m.URL ? m.URL : undefined,
+    pub_type: typeof m.type === 'string' ? PUB_TYPE_CR[m.type] : undefined,
     authors: authors.length ? authors : undefined,
     is_oa: open ? true : undefined,
     oa_url: open ? (typeof open.URL === 'string' ? open.URL : undefined) : undefined,
@@ -132,6 +172,9 @@ const fromOpenAlex = (w: AnyRec): MetaPatch => {
     .map((k: AnyRec) => k.display_name as string)
   const field = topic?.field?.display_name ?? topic?.display_name ?? null
   const name = w.display_name || w.title
+  const b = w.biblio ?? {}
+  const first = typeof b.first_page === 'string' ? b.first_page : null
+  const last = typeof b.last_page === 'string' ? b.last_page : null
   return {
     doi: typeof w.doi === 'string' ? w.doi.replace(/^https?:\/\/doi\.org\//i, '').toLowerCase() : undefined,
     title: typeof name === 'string' && name.trim() ? name.trim() : undefined,
@@ -140,6 +183,11 @@ const fromOpenAlex = (w: AnyRec): MetaPatch => {
     issns: issnKeys([src?.issn_l, ...(Array.isArray(src?.issn) ? src.issn : [])]),
     publisher: typeof src?.host_organization_name === 'string' ? src.host_organization_name : undefined,
     year: typeof w.publication_year === 'number' ? String(w.publication_year) : undefined,
+    pub_date: typeof w.publication_date === 'string' ? w.publication_date : undefined,
+    volume: firstStr([b.volume]) ?? undefined,
+    issue: firstStr([b.issue]) ?? undefined,
+    pages: first && last && first !== last ? `${first}-${last}` : first ?? undefined,
+    pub_type: typeof w.type === 'string' ? PUB_TYPE_OA[w.type] : undefined,
     authors: Array.isArray(w.authorships)
       ? w.authorships.map((a: AnyRec) => a?.raw_author_name ?? a?.author?.display_name ?? '').filter(Boolean)
       : undefined,
@@ -185,7 +233,7 @@ const crossrefSearch = async (title: string): Promise<{ sim: number; item: AnyRe
   let items: AnyRec[]
   try {
     const r = await getJson(
-      `https://api.crossref.org/works?query.title=${q}&rows=4&select=DOI,title,subtitle,container-title,ISSN,publisher,published,issued,author,is-referenced-by-count,license,abstract,type,URL`
+      `https://api.crossref.org/works?query.title=${q}&rows=4&select=DOI,title,subtitle,container-title,ISSN,publisher,published,issued,author,is-referenced-by-count,license,abstract,type,URL,volume,issue,page,article-number`
     )
     items = Array.isArray(r.message?.items) ? r.message.items : []
   } catch (err) {
@@ -239,7 +287,9 @@ export async function lookupMeta(readingId: number, opts: { refresh?: boolean } 
   if (opts.refresh && before) {
     // 重新查：清掉上次联网查到的内容（AI 写的简介跟着重做）
     updateMeta(readingId, {
-      doi: null, title_zh: null, title_en: null, journal: null, issn: null, issns: [], publisher: null, year: null, authors: [], is_oa: null,
+      doi: null, title_zh: null, title_en: null, journal: null, issn: null, issns: [], publisher: null, year: null,
+      pub_date: null, volume: null, issue: null, pages: null, url: null, pub_type: null,
+      authors: [], is_oa: null,
       oa_url: null, abstract: null, keywords: [], impact_factor: null, jcr_quartile: null, cas_zone: null, zone_tags: [],
       cited_by: null, field: null, summary: null, lookup_error: null
     })
@@ -309,7 +359,8 @@ export async function lookupMeta(readingId: number, opts: { refresh?: boolean } 
   // 2) 没有对得上的 DOI：按标题搜，先 OpenAlex 再 Crossref
   if (status !== 'ok' && !offline && refTitle && tokens(refTitle).length >= 4) {
     const need = 0.75
-    const q = encodeURIComponent(refTitle.split(/\s+/).slice(0, 24).join(' '))
+    // 题名里的 * 和 ? 在 OpenAlex 的搜索里是通配符，带着会被拒
+    const q = encodeURIComponent(refTitle.split(/\s+/).slice(0, 24).join(' ').replace(/[*?]/g, ' ').replace(/\s+/g, ' ').trim())
     const found = await attempt(() => openAlex(`works?search=${q}&per-page=5`))
     offline = found.offline
     const list: AnyRec[] = Array.isArray(found.value?.results) ? found.value.results : []
@@ -594,15 +645,83 @@ export function afterImport(ids: number[]): void {
   for (const id of ids) void enqueueMeta(id)
 }
 
+/* ── 已经有元数据的论文：只补缺的 ── */
+
+/** 这些字段缺了才补，已有的（用户在 Zotero 里整理过的）不动。前一组以 Crossref 为准，后一组只有 OpenAlex 有 */
+const CR_KEYS = ['issn', 'issns', 'publisher', 'pub_date', 'volume', 'issue', 'pages', 'url', 'pub_type'] as const
+const OA_KEYS = ['abstract', 'is_oa', 'oa_url', 'keywords', 'cited_by', 'field'] as const
+
+/** 补全一篇之后歇多久再补下一篇。Crossref 对连着来的请求会回 429，书架大的时候这里就是一长串 */
+const FILL_GAP_MS = 1200
+
+const isBlank = (v: unknown): boolean => v === null || v === undefined || (Array.isArray(v) && v.length === 0)
+
+/** 拿 DOI 去补这一篇缺的字段：卷期页码、开放获取、被引次数、关键词……只填空着的，已有的不覆盖。
+ *  只问用得上的那一家：卷期页码齐了的就不碰 Crossref。断网或查不到都静默返回（不改 lookup_status，
+ *  那是给"整篇没查过"用的） */
+async function fillMissing(readingId: number): Promise<void> {
+  const m = getMeta(readingId)
+  if (!m?.doi) return
+  const cur = m as unknown as Record<string, unknown>
+  const needCr = CR_KEYS.some((k) => isBlank(cur[k]))
+  const needOa = OA_KEYS.some((k) => isBlank(cur[k]))
+  if (!needCr && !needOa) return
+  const cr = needCr ? await attempt(() => crossrefByDoi(m.doi as string)) : { value: null, offline: false }
+  if (cr.offline) return
+  // OpenAlex 本来就要问的，或者 Crossref 没给出卷期页码、想拿它顶上的
+  const oa = needOa || (needCr && !cr.value) ? await attempt(() => openAlex(`works/doi:${m.doi as string}`)) : { value: null, offline: false }
+  if (oa.offline) return
+  const cand: MetaPatch = {
+    ...(cr.value ? stripEmpty(fromCrossref(cr.value)) : {}),
+    ...(oa.value ? stripEmpty(fromOpenAlex(oa.value)) : {})
+  }
+  const fill: MetaPatch = {}
+  for (const k of [...CR_KEYS, ...OA_KEYS]) {
+    if (isBlank(cur[k]) && !isBlank(cand[k])) fill[k] = cand[k]
+  }
+  if (Object.keys(fill).length > 0) {
+    updateMeta(readingId, fill)
+    notify(readingId)
+  }
+}
+
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/** 导入时元数据已经带齐了（比如从 Zotero 导入）：不重新联网查出版信息。排队用 DOI 补上缺的几项
+ *  （被引次数、开放获取……），一篇一篇来、中间留间隔；查期刊的分区；再做标题翻译和简介 */
+export function afterImportWithMeta(ids: number[]): void {
+  let queue: Promise<void> = chain.then(() => undefined).catch(() => undefined)
+  for (const id of ids) {
+    const m = getMeta(id)
+    if (!m) continue
+    queue = queue
+      .then(() => fillMissing(id))
+      .catch((err) => console.warn(`[paperlite-meta] 补全（id=${id}）失败：`, String(err).slice(0, 160)))
+      .then(() => pause(FILL_GAP_MS))
+    if (m.issns.length > 0) void lookupJournal(m.issns)
+    runAi(id)
+  }
+}
+
 /** 启动后过几秒再补做：上次没查成的，以及查过但标题翻译、简介还缺的。元数据都过一遍之后，
- *  再给升级前导入的论文补查期刊指标 */
+ *  给升级前导入的论文补查卷期页码，再给升级前导入的论文补查期刊指标 */
 export function startMetaJobs(): void {
   setTimeout(() => {
     for (const id of pendingMetaIds()) void enqueueMeta(id)
     const backlog = aiPendingIds()
     console.log(`[paperlite-meta] 启动补做：${backlog.length} 篇缺标题翻译或简介，这次最多做 ${SUMMARY_BUDGET} 篇简介`)
     backlog.forEach((id, i) => runAi(id, i < SUMMARY_BUDGET))
-    void chain.then(() => startJournalJobs())
+    const biblio = biblioMissingIds()
+    void chain
+      .then(async () => {
+        if (biblio.length === 0) return
+        console.log(`[paperlite-meta] 给 ${biblio.length} 篇补卷期页码`)
+        for (const id of biblio) {
+          await fillMissing(id).catch((err) => console.warn(`[paperlite-meta] 补全（id=${id}）失败：`, String(err).slice(0, 160)))
+          await pause(FILL_GAP_MS)
+        }
+      })
+      .then(() => startJournalJobs())
   }, 3000)
 }
 

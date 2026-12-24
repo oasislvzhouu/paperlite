@@ -1,22 +1,23 @@
-import { BrowserWindow, app, dialog, ipcMain } from 'electron'
+import { BrowserWindow, app, clipboard, dialog, ipcMain } from 'electron'
 import { createHash } from 'node:crypto'
-import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { writeFile } from 'node:fs/promises'
 import { registerAiSettingsIpc } from './ai-settings'
 import { registerChatIpc } from './chat'
+import { bibliography } from './cite'
 import { getDb, thumbPath } from './db'
-import { importPdfFiles, libraryChanged, registerLibraryIpc } from './library'
+import { importPdfFiles, registerLibraryIpc } from './library'
 import { registerJournalIpc } from './journal-import'
 import { aiBusy, registerMetaIpc } from './meta'
 import { ocrDetectPages, ocrRecognize, ocrStatus } from './ocr'
-import { deleteReadingExtras, listShelf } from './shelf'
+import { listShelf, loadItemsByIds } from './shelf'
 import { registerUsageIpc } from './usage'
 import { explainImage, llmStatus, parsePageFormulas, recognizeFormula, translateParagraphs } from './llm'
 import { registerFetchIpc } from './fetcher'
-import type { ImportResult, OpenReadingResult, OcrProgress, OcrRecognizeResult, ReadingMeta, ShelfItem } from '../shared/types'
+import { registerZoteroIpc } from './zotero'
+import type { CiteStyle, ImportResult, OpenReadingResult, OcrProgress, OcrRecognizeResult, ReadingMeta, ShelfItem } from '../shared/types'
 
 export function registerIpc(): void {
-  // 分类、元数据、AI 讨论、模型设置、期刊指标、论文下载的接口分散在各自的模块里
+  // 分类、元数据、AI 讨论、模型设置、期刊指标、论文下载、回收站、从 Zotero 导入的接口分散在各自的模块里
   registerLibraryIpc()
   registerMetaIpc()
   registerChatIpc()
@@ -24,6 +25,7 @@ export function registerIpc(): void {
   registerJournalIpc()
   registerUsageIpc()
   registerFetchIpc()
+  registerZoteroIpc()
 
   ipcMain.handle('library:list', (): ShelfItem[] => {
     const rows = listShelf().map((r) => (r.meta ? { ...r, meta: { ...r.meta, busy: aiBusy(r.id) } } : r))
@@ -33,49 +35,24 @@ export function registerIpc(): void {
 
   ipcMain.handle('library:import', async (evt): Promise<ImportResult> => {
     const win = BrowserWindow.fromWebContents(evt.sender)
-    if (!win) return { imported: [], duplicates: [], invalid: [] }
+    if (!win) return { imported: [], duplicates: [], invalid: [], restored: [] }
     const picked = await dialog.showOpenDialog(win, {
       title: '导入 PDF 文献',
       filters: [{ name: 'PDF', extensions: ['pdf'] }],
       properties: ['openFile', 'multiSelections']
     })
     if (picked.canceled || picked.filePaths.length === 0) {
-      return { imported: [], duplicates: [], invalid: [] }
+      return { imported: [], duplicates: [], invalid: [], restored: [] }
     }
     return importPdfFiles(picked.filePaths)
-  })
-
-  ipcMain.handle('library:delete', async (_e, id: number): Promise<boolean> => {
-    const row = getDb().prepare('SELECT * FROM readings WHERE id = ?').get(id) as
-      | ShelfItem
-      | undefined
-    if (!row) return false
-    getDb().prepare('DELETE FROM readings WHERE id = ?').run(id)
-    deleteReadingExtras(id)
-    // 只有当没有其他条目共用同一份物理文件（sha 相同）时才处理文件
-    const shared = getDb()
-      .prepare('SELECT COUNT(*) AS c FROM readings WHERE sha256 = ?')
-      .get(row.sha256) as { c: number }
-    // 不直接 unlink（误删不可恢复）：移入 userData/trash 保留一份，
-    // 用户反悔时可手动找回
-    if (shared.c === 0) {
-      const trashDir = join(app.getPath('userData'), 'trash')
-      const dest = join(trashDir, `${row.sha256.slice(0, 16)}-${id}.pdf`)
-      await mkdir(trashDir, { recursive: true }).catch(() => {})
-      await rename(row.file_path, dest).catch(() => {
-        unlink(row.file_path).catch(() => {})
-      })
-    }
-    unlink(thumbPath(id)).catch(() => {})
-    libraryChanged()
-    return true
   })
 
   ipcMain.handle('reader:open', (_e, id: number): OpenReadingResult | null => {
     const row = getDb().prepare('SELECT * FROM readings WHERE id = ?').get(id) as
       | ReadingMeta
       | undefined
-    if (!row) return null
+    // 回收站里的论文不打开（要先放回书架）
+    if (!row || row.deleted_at) return null
     getDb().prepare('UPDATE readings SET last_opened_at = ? WHERE id = ?').run(
       new Date().toISOString(),
       id
@@ -196,6 +173,38 @@ export function registerIpc(): void {
     return recognizeFormula(dataUrl)
   })
 
+/* ── 引文 ── */
+
+  // 几篇论文的参考文献表，按传进来的顺序排
+  const citeText = (ids: number[], style: CiteStyle): string => {
+    const items = loadItemsByIds([...new Set(ids)])
+    const order = new Map(ids.map((id, i) => [id, i]))
+    items.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))
+    return bibliography(
+      items.map((r) => ({
+        title: r.meta?.title ?? r.title,
+        authors: r.meta?.authors ?? [],
+        journal: r.meta?.journal ?? null,
+        year: r.meta?.year ?? null,
+        pub_date: r.meta?.pub_date ?? null,
+        volume: r.meta?.volume ?? null,
+        issue: r.meta?.issue ?? null,
+        pages: r.meta?.pages ?? null,
+        publisher: r.meta?.publisher ?? null,
+        url: r.meta?.url ?? null,
+        doi: r.meta?.doi ?? null,
+        pub_type: r.meta?.pub_type ?? null
+      })),
+      style
+    )
+  }
+  ipcMain.handle('cite:text', (_e, ids: number[], style: CiteStyle): string => citeText(ids, style))
+  ipcMain.handle('cite:copy', async (_e, ids: number[], style: CiteStyle): Promise<string> => {
+    const text = citeText(ids, style)
+    if (text) await clipboard.writeText(text)
+    return text
+  })
+
   /* ── 划线高亮/笔记 ── */
 
   ipcMain.handle(
@@ -279,13 +288,23 @@ export function registerIpc(): void {
     }
   )
 
-  /** 预翻译任务串行执行：多篇同时跑会并发几十个请求，挤占正在阅读的交互翻译 */
+  /** 预翻译任务串行执行：多篇同时跑会并发几十个请求，挤占正在阅读的交互翻译。
+   *  带上 readingId 时，这一篇的段落全部译完入库后记一笔（readings.warmed_at），
+   *  启动时的全局预翻译下次就不用再把它重排一遍查缓存了 */
   let prefetchChain: Promise<void> = Promise.resolve()
 
-  /** 导入后预翻译：跳过已缓存的，其余后台跑（不阻塞调用方），每批译完即入库 */
+  const markWarmed = (readingId: number | undefined): void => {
+    if (readingId) getDb().prepare('UPDATE readings SET warmed_at = ? WHERE id = ?').run(new Date().toISOString(), readingId)
+  }
+
+  // 导入后预翻译：跳过已缓存的，其余后台跑（不阻塞调用方），每批译完即入库
   ipcMain.handle(
     'translations:prefetch',
-    async (evt, texts: string[]): Promise<{ cached: number; queued: number }> => {
+    async (
+      evt,
+      texts: string[],
+      readingId?: number
+    ): Promise<{ cached: number; queued: number }> => {
       const stmt = getDb().prepare('SELECT 1 FROM translations WHERE src_sha = ?')
       const todo: string[] = []
       let cached = 0
@@ -293,6 +312,8 @@ export function registerIpc(): void {
         if (stmt.get(shaOf(t))) cached++
         else todo.push(t)
       }
+      // 全都在缓存里：不用排任务，直接记下
+      if (todo.length === 0) markWarmed(readingId)
       if (todo.length > 0) {
         console.log(`${new Date().toTimeString().slice(0, 8)} [paperlite-main] 预翻译：${todo.length} 段（命中缓存 ${cached}）`)
         const sender = evt.sender
@@ -335,6 +356,8 @@ export function registerIpc(): void {
               }
             )
             console.log(`${new Date().toTimeString().slice(0, 8)} [paperlite-main] 预翻译完成并入库：${stored} 段`)
+            // 一段不缺才记；被熔断、有空结果的下次启动接着补
+            if (stored === todo.length) markWarmed(readingId)
           } catch (err) {
             console.log(`[paperlite-main] 预翻译失败（已入库 ${stored} 段）:`, err)
           }

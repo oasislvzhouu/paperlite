@@ -1,21 +1,78 @@
-/** 书架视图：论文卡片、分类、悬停简介卡、拖入导入、卡片菜单 */
+/** 书架视图：论文卡片、分类、回收站、多选、悬停简介卡、拖入导入、卡片菜单 */
 import './shelf.css'
 import { openAiSettings } from './ai-settings-view'
 import { h, hoverDelay, type Point } from './dom'
 import { openReader } from './reader'
 import { generateThumb } from './thumb'
-import type { Category, ImportResult, JournalInfo, JournalZone, PaperMeta, ShelfItem } from '../../shared/types'
+import type { Category, CiteStyle, ImportResult, JournalInfo, JournalZone, PaperMeta, ShelfItem } from '../../shared/types'
 
 const $ = <T extends HTMLElement>(sel: string): T => document.querySelector(sel) as T
 
-/** 当前选中的分类：全部 / 未分类 / 某个分类的 id */
-type CatSel = 'all' | 'none' | number
+/** 当前选中的分类：全部 / 未分类 / 回收站 / 某个分类的 id */
+type CatSel = 'all' | 'none' | 'trash' | number
 
+/** 正在显示的论文（书架上的，或者回收站里的） */
 let items: ShelfItem[] = []
+let shelfItems: ShelfItem[] = []
+let trashItems: ShelfItem[] = []
+/** 当前这一屏按顺序显示出来的论文（多选时"全选"和 Shift 连选用） */
+let shown: ShelfItem[] = []
 let categories: Category[] = []
 let active: CatSel = 'all'
 let aiReady = false
 let hoverId: number | null = null
+
+/* ── 多选 ── */
+
+/** 选择模式开着时，点卡片是勾选而不是打开 */
+let selecting = false
+const selected = new Set<number>()
+/** Shift 连选的起点 */
+let anchorId: number | null = null
+
+const inTrash = (): boolean => active === 'trash'
+
+function toggleSelect(id: number, range: boolean): void {
+  if (range && anchorId !== null && shown.some((r) => r.id === anchorId) && shown.some((r) => r.id === id)) {
+    const a = shown.findIndex((r) => r.id === anchorId)
+    const b = shown.findIndex((r) => r.id === id)
+    for (const r of shown.slice(Math.min(a, b), Math.max(a, b) + 1)) selected.add(r.id)
+  } else {
+    if (selected.has(id)) selected.delete(id)
+    else selected.add(id)
+    anchorId = id
+  }
+  if (selected.size > 0) selecting = true
+  render()
+}
+
+function clearSelection(rerender = true): void {
+  const had = selected.size > 0 || selecting
+  selected.clear()
+  anchorId = null
+  selecting = false
+  if (had && rerender) render()
+  else if (had) renderHead()
+}
+
+/** 选中的论文，按屏幕上的顺序 */
+const selectedIds = (): number[] => shown.filter((r) => selected.has(r.id)).map((r) => r.id)
+
+function renderSelBar(): void {
+  $('#sel-bar').hidden = selected.size === 0
+  if (selected.size > 0) $('#sel-count').textContent = `已选 ${selected.size} 篇`
+  $('#select-btn').classList.toggle('on', selecting || selected.size > 0)
+}
+
+/** 复制几篇论文的参考文献表 */
+async function copyCitations(ids: number[], style: CiteStyle): Promise<void> {
+  const text = ids.length > 0 ? await window.paperlite.citeCopy(ids, style) : ''
+  if (!text) {
+    showToast('这几篇还没有出版信息，没有可复制的内容')
+    return
+  }
+  showToast(style === 'gbt7714' ? `已复制 ${ids.length} 篇的参考文献（GB/T 7714）` : `已复制 ${ids.length} 篇的 BibTeX`)
+}
 
 /* ── 小工具 ── */
 
@@ -343,6 +400,12 @@ function hoverParts(r: ShelfItem): Node[] {
   if (facts) parts.push(facts)
   if (m?.keywords?.length)
     parts.push(h('p', { class: 'hc-kw' }, h('span', null, '关键词：'), m.keywords.slice(0, 8).join('、')))
+  if (r.tags.length)
+    parts.push(
+      h('p', { class: 'hc-kw', title: r.tags.join('、') },
+        h('span', null, '标签：'), r.tags.slice(0, 10).join('、') + (r.tags.length > 10 ? ` 等 ${r.tags.length} 个` : ''))
+    )
+  if (m?.remarks) parts.push(h('p', { class: 'hc-kw hc-remark', title: m.remarks }, h('span', null, '备注：'), m.remarks))
   parts.push(summaryOf(r))
   const progress = progressOf(r)
   parts.push(
@@ -351,7 +414,8 @@ function hoverParts(r: ShelfItem): Node[] {
       progress || r.last_page > 1
         ? h('span', { class: 'hc-progress' }, h('span', { class: 'hc-bar' }, h('i', { style: `--p:${progress}%` })), `读到 ${r.last_page}${r.page_count ? ` / ${r.page_count}` : ''} 页`)
         : h('span', { class: 'dim' }, '还没读过'),
-      m?.doi ? extLink('DOI', `https://doi.org/${m.doi}`) : null))
+      m?.doi ? extLink('DOI', `https://doi.org/${m.doi}`) : null,
+      r.deleted_at ? h('span', { class: 'dim' }, `${r.deleted_at.slice(0, 10)} 移出`) : null))
   return parts
 }
 
@@ -390,12 +454,15 @@ function fillCard(card: HTMLElement, r: ShelfItem): void {
     b.addEventListener('click', (e) => {
       e.stopPropagation()
       const item = items.find((x) => x.id === Number(card.dataset.id))
-      if (item) openCardMenu(b, item)
+      if (!item) return
+      if (inTrash()) openTrashMenu(b, item)
+      else openCardMenu(b, item)
     })
     return b
   })()
   card.replaceChildren(
     h('div', { class: 'thumb' }, img, h('div', { class: 'thumb-fallback', hidden: true }, 'PDF'),
+      h('span', { class: 'card-check' }, selected.has(r.id) ? '✓' : ''),
       progress ? h('span', { class: 'read-bar', title: `读到第 ${r.last_page} 页，共 ${r.page_count} 页` }, h('i', { style: `--p:${progress}%` })) : null,
       more),
     h('div', { class: 'card-body' },
@@ -407,7 +474,9 @@ function fillCard(card: HTMLElement, r: ShelfItem): void {
             cats.slice(0, 3).map((c) => h('span', { class: 'tag', style: `--dot:${c.color}` }, c.name)),
             cats.length > 3 ? h('span', { class: 'tag more' }, `+${cats.length - 3}`) : null)
         : null))
-  card.setAttribute('aria-label', `打开《${title}》`)
+  card.setAttribute('aria-label', `${selected.has(r.id) ? '已选中：' : ''}打开《${title}》`)
+  card.classList.toggle('selected', selected.has(r.id))
+  card.classList.toggle('deleted', !!r.deleted_at)
 }
 
 function makeCard(r: ShelfItem): HTMLElement {
@@ -417,14 +486,28 @@ function makeCard(r: ShelfItem): HTMLElement {
     hideHover()
     void openReader(Number(card.dataset.id))
   }
+  // 点卡片：选择模式下是勾选；回收站里弹出菜单；平时是打开
+  const act = (e: MouseEvent | KeyboardEvent): void => {
+    const id = Number(card.dataset.id)
+    if (selecting || e.ctrlKey || e.metaKey) {
+      toggleSelect(id, e.shiftKey)
+      return
+    }
+    if (inTrash()) {
+      const item = items.find((x) => x.id === id)
+      if (item) openTrashMenu(card, item)
+      return
+    }
+    open()
+  }
   card.addEventListener('click', (e) => {
     if (e.target instanceof Element && e.target.closest('.card-more')) return
-    open()
+    act(e)
   })
   card.addEventListener('keydown', (e) => {
     if ((e.key === 'Enter' || e.key === ' ') && e.target === card) {
       e.preventDefault()
-      open()
+      act(e)
     }
   })
   card.addEventListener('focus', () => {
@@ -481,6 +564,15 @@ function openCardMenu(anchor: HTMLElement, r: ShelfItem): void {
   const box = h('div', { class: 'menu' },
     categoryChooser(r),
     h('div', { class: 'menu-sep' }),
+    menuItem('复制参考文献（GB/T 7714）', () => {
+      closePopover?.()
+      void copyCitations([r.id], 'gbt7714')
+    }),
+    menuItem('复制 BibTeX', () => {
+      closePopover?.()
+      void copyCitations([r.id], 'bibtex')
+    }),
+    h('div', { class: 'menu-sep' }),
     menuItem('重新获取论文信息', async () => {
       closePopover?.()
       await window.paperlite.refreshMeta(r.id)
@@ -501,23 +593,82 @@ function openCardMenu(anchor: HTMLElement, r: ShelfItem): void {
   openPopover(anchor, box, { width: 248, align: 'end' })
 }
 
-function confirmRemove(anchor: HTMLElement, r: ShelfItem): void {
+/** 问一句"确定吗"：两个按钮，危险的那个靠右。确认后做 onOk */
+function confirmBox(anchor: Element | Point, opts: { title: string; text: string; ok: string; width?: number }, onOk: () => void): void {
   const box = h('div', { class: 'menu' },
-    h('div', { class: 'menu-title' }, `把《${displayTitle(r).slice(0, 40)}》移出书架？`),
-    h('p', { class: 'menu-text' }, '论文文件、笔记和讨论记录会一并移除，本地文件放进回收目录，反悔时还能找回。'),
+    h('div', { class: 'menu-title' }, opts.title),
+    h('p', { class: 'menu-text' }, opts.text),
     h('div', { class: 'menu-row end' },
       h('button', { class: 'menu-btn', type: 'button' }, '取消'),
-      h('button', { class: 'menu-btn danger', type: 'button' }, '移出')))
+      h('button', { class: 'menu-btn danger', type: 'button' }, opts.ok)))
   const [cancel, ok] = box.querySelectorAll('button')
   cancel.addEventListener('click', () => closePopover?.())
-  ok.addEventListener('click', async () => {
+  ok.addEventListener('click', () => {
     closePopover?.()
+    onOk()
+  })
+  openPopover(anchor, box, { width: opts.width ?? 320, align: 'end' })
+}
+
+function confirmRemove(anchor: HTMLElement, r: ShelfItem): void {
+  confirmBox(anchor, {
+    title: `把《${displayTitle(r).slice(0, 40)}》移出书架？`,
+    text: '移进回收站，30 天内可以放回来。笔记、讨论和文件都还在。',
+    ok: '移出'
+  }, async () => {
     await window.paperlite.deleteReading(r.id)
     hideHover()
-    showToast('已移出书架')
+    selected.delete(r.id)
+    showToast('已移出书架，30 天内可以在回收站里找回')
     await refreshShelf()
   })
-  openPopover(anchor, box, { width: 300, align: 'end' })
+}
+
+/* ── 回收站 ── */
+
+function openTrashMenu(anchor: HTMLElement, r: ShelfItem): void {
+  const box = h('div', { class: 'menu' },
+    menuItem('放回书架', async () => {
+      closePopover?.()
+      await window.paperlite.restoreReading(r.id)
+      hideHover()
+      showToast('已放回书架')
+      await refreshShelf()
+    }),
+    menuItem('彻底删除…', () => confirmPurge(anchor, r), 'danger'))
+  openPopover(anchor, box, { width: 220, align: 'end' })
+}
+
+function confirmPurge(anchor: HTMLElement, r: ShelfItem): void {
+  confirmBox(anchor, {
+    title: `彻底删除《${displayTitle(r).slice(0, 40)}》？`,
+    text: '这篇的笔记、讨论记录和文件都会删掉，找不回来。',
+    ok: '删除'
+  }, async () => {
+    await window.paperlite.purgeReading(r.id)
+    hideHover()
+    showToast('已彻底删除')
+    await refreshShelf()
+  })
+}
+
+/* ── 多选时批量加进分类 ── */
+
+function openCategoryPicker(anchor: Element, ids: number[]): void {
+  const box = h('div', { class: 'menu' }, h('div', { class: 'menu-title' }, `把这 ${ids.length} 篇加进分类`))
+  if (categories.length === 0) box.appendChild(h('p', { class: 'menu-text' }, '还没有分类。先在左下角「新建分类」。'))
+  for (const c of categories) {
+    const b = h('button', { class: 'menu-item check', type: 'button' },
+      h('span', { class: 'swatch', style: `--dot:${c.color}` }), c.name)
+    b.addEventListener('click', async () => {
+      closePopover?.()
+      await window.paperlite.addCategoryToReadings(ids, [c.id])
+      showToast(`已把 ${ids.length} 篇加进「${c.name}」`)
+      await refreshShelf()
+    })
+    box.appendChild(b)
+  }
+  openPopover(anchor, box, { width: 248 })
 }
 
 /* ── 分类栏 ── */
@@ -566,11 +717,13 @@ function categoryMenu(c: Category, x: number, y: number): void {
 const CATEGORY_PALETTE = ['#8b84ff', '#4f9cf9', '#2fb38a', '#e0a63a', '#e2725b', '#d96bb1', '#46b8d6', '#8f9bb3', '#b58b5a', '#7cc043']
 
 function renderSidebar(): void {
-  const n = (pred: (r: ShelfItem) => boolean): string => String(items.filter(pred).length)
+  const n = (pred: (r: ShelfItem) => boolean): string => String(shelfItems.filter(pred).length)
   $('#cat-all .count').textContent = n(() => true)
   $('#cat-none .count').textContent = n((r) => r.categoryIds.length === 0)
   $('#cat-all').classList.toggle('toggle-on', active === 'all')
   $('#cat-none').classList.toggle('toggle-on', active === 'none')
+  $('#cat-trash').classList.toggle('toggle-on', active === 'trash')
+  $('#cat-trash .count').textContent = String(trashItems.length)
   const list = $('#cat-list')
   list.replaceChildren(
     ...categories.map((c) => {
@@ -578,10 +731,7 @@ function renderSidebar(): void {
         h('span', { class: 'nav-dot', style: `--dot:${c.color}` }),
         h('span', { class: 'nav-name' }, c.name),
         h('span', { class: 'count' }, n((r) => r.categoryIds.includes(c.id))))
-      b.addEventListener('click', () => {
-        active = c.id
-        render()
-      })
+      b.addEventListener('click', () => setActive(c.id))
       b.addEventListener('dblclick', () => void renameCategory(c, b))
       b.addEventListener('contextmenu', (e) => {
         e.preventDefault()
@@ -594,30 +744,57 @@ function renderSidebar(): void {
 
 /* ── 渲染 ── */
 
-function renderGrid(): void {
+/** 当前视图下该显示的论文：书架上的还是回收站里的，再按分类和搜索词筛 */
+function currentShown(): ShelfItem[] {
   const kw = ($('#search') as HTMLInputElement).value.trim().toLowerCase()
   const inCat = (r: ShelfItem): boolean =>
-    active === 'all' ? true : active === 'none' ? r.categoryIds.length === 0 : r.categoryIds.includes(active)
+    active === 'trash' || active === 'all' ? true : active === 'none' ? r.categoryIds.length === 0 : r.categoryIds.includes(active)
   const match = (r: ShelfItem): boolean => {
     if (!kw) return true
     const m = r.meta
-    return [displayTitle(r), m?.title_zh, m?.title_en, m?.journal, m?.year, (m?.authors ?? []).join(' '), (m?.keywords ?? []).join(' ')]
-      .some((s) => !!s && s.toLowerCase().includes(kw))
+    return [
+      displayTitle(r), m?.title_zh, m?.title_en, m?.journal, m?.year, (m?.authors ?? []).join(' '),
+      (m?.keywords ?? []).join(' '), r.tags.join(' ')
+    ].some((s) => !!s && s.toLowerCase().includes(kw))
   }
-  const list = items.filter((r) => inCat(r) && match(r))
+  return (inTrash() ? trashItems : shelfItems).filter((r) => inCat(r) && match(r))
+}
+
+/** 标题旁的两个按钮：回收站里才能清空，书架上才能多选 */
+function renderHead(): void {
+  $('#trash-empty').hidden = !inTrash() || trashItems.length === 0
+  $('#select-btn').hidden = inTrash()
+  renderSelBar()
+}
+
+function renderGrid(): void {
+  shown = currentShown()
   const shelf = $('#shelf')
-  shelf.replaceChildren(...list.map(makeCard))
-  $('#shelf-title').textContent = active === 'all' ? '全部论文' : active === 'none' ? '未分类' : (categories.find((c) => c.id === active)?.name ?? '')
-  $('#shelf-sub').textContent = `${list.length} 篇`
+  shelf.classList.toggle('selecting', selecting)
+  shelf.replaceChildren(...shown.map(makeCard))
+  $('#shelf-title').textContent = inTrash()
+    ? '回收站'
+    : active === 'all' ? '全部论文' : active === 'none' ? '未分类' : (categories.find((c) => c.id === active)?.name ?? '')
+  $('#shelf-sub').textContent = inTrash()
+    ? shown.length > 0 ? `${shown.length} 篇，保留 30 天 · 点卡片可以放回或彻底删除` : '0 篇，保留 30 天'
+    : `${shown.length} 篇`
+  renderHead()
+
+  const kw = ($('#search') as HTMLInputElement).value.trim()
   const tip = $('#empty-tip')
-  tip.hidden = list.length > 0
-  const noPaper = items.length === 0
-  $('#empty-title').textContent = noPaper ? '书架还是空的' : kw ? `没有找到和「${kw}」相关的论文` : '这里还没有论文'
-  $('#empty-text').textContent = noPaper
-    ? '点右上角的「导入 PDF」，或者把 PDF 文件直接拖进这个窗口。'
-    : kw
-      ? '可以搜标题、中文标题、期刊、作者和关键词。'
-      : '在论文卡片右上角的菜单里，可以把论文加进这个分类。'
+  tip.hidden = shown.length > 0
+  if (inTrash()) {
+    $('#empty-title').textContent = '回收站是空的'
+    $('#empty-text').textContent = '移出书架的论文会在这里保留 30 天，期间随时可以放回来。'
+  } else {
+    const noPaper = shelfItems.length === 0
+    $('#empty-title').textContent = noPaper ? '书架还是空的' : kw ? `没有找到和「${kw}」相关的论文` : '这里还没有论文'
+    $('#empty-text').textContent = noPaper
+      ? '点右上角的「导入」，把 PDF 文件拖进这个窗口，或者从 Zotero 把文献库搬过来。'
+      : kw
+        ? '可以搜标题、中文标题、期刊、作者、关键词和标签。'
+        : '在论文卡片右上角的菜单里，可以把论文加进这个分类。'
+  }
 }
 
 function render(): void {
@@ -625,25 +802,45 @@ function render(): void {
   renderGrid()
 }
 
-/** 重新读一遍数据。卡片原地更新（不换元素），免得鼠标正悬停着的卡片被重绘 */
+/** 切换左栏选中的是哪一栏 */
+function setActive(sel: CatSel): void {
+  active = sel
+  items = inTrash() ? trashItems : shelfItems
+  // 换了栏目，之前选中的看不见了：选择作废（Zotero 也是这样）
+  clearSelection(false)
+  hideHover()
+  render()
+}
+
+/** 重新读一遍数据。显示的论文没变时卡片原地更新（不换元素），免得鼠标正悬停着的卡片被重绘 */
 export async function refreshShelf(): Promise<void> {
-  const [list, cats] = await Promise.all([window.paperlite.listReadings(), window.paperlite.listCategories()])
-  const shelf = $('#shelf')
-  const shown = new Map<number, HTMLElement>()
-  for (const card of shelf.querySelectorAll<HTMLElement>('.card')) shown.set(Number(card.dataset.id), card)
-  items = list
+  const [list, trash, cats] = await Promise.all([
+    window.paperlite.listReadings(),
+    window.paperlite.listTrash(),
+    window.paperlite.listCategories()
+  ])
+  shelfItems = list
+  trashItems = trash
   categories = cats
+  items = inTrash() ? trash : list
   // 正选着的分类被删掉了（比如在右键菜单里删的）：回到"全部"
   if (typeof active === 'number' && !cats.some((c) => c.id === active)) active = 'all'
-  // 屏幕上卡片的顺序和新列表一致就原地更新内容（鼠标正悬停的卡片不会被重绘）；否则整体重排
-  const ids = [...shown.keys()]
-  const sameOrder = ids.length > 0 && ids.length === list.length && ids.every((id, i) => list[i]?.id === id)
-  if (sameOrder) for (const r of list) fillCard(shown.get(r.id)!, r)
-  else render()
+  const shelf = $('#shelf')
+  const cards = new Map<number, HTMLElement>()
+  for (const card of shelf.querySelectorAll<HTMLElement>('.card')) cards.set(Number(card.dataset.id), card)
+  const next = currentShown()
+  const ids = [...cards.keys()]
+  // 屏幕上卡片的顺序和该显示的一致就原地更新；否则整体重排
+  const same = ids.length > 0 && ids.length === next.length && ids.every((id, i) => next[i]?.id === id)
+  shown = next
+  if (same) {
+    for (const r of next) fillCard(cards.get(r.id)!, r)
+    renderHead()
+  } else render()
   renderSidebar()
   if (hoverId !== null) {
-    const r = list.find((x) => x.id === hoverId)
-    const card = shown.get(hoverId)
+    const r = next.find((x) => x.id === hoverId)
+    const card = cards.get(hoverId)
     if (r && card) {
       const hc = $('#hover-card')
       hc.replaceChildren(...hoverParts(r))
@@ -657,13 +854,14 @@ export async function refreshShelf(): Promise<void> {
 async function handleImport(res: ImportResult): Promise<void> {
   const notes: string[] = []
   if (res.imported.length > 0) notes.push(`导入了 ${res.imported.length} 篇`)
+  if (res.restored.length > 0) notes.push(`${res.restored.length} 篇从回收站放回了书架`)
   if (res.duplicates.length > 0) notes.push(`${res.duplicates.length} 个文件已在书架中，跳过`)
   if (res.invalid.length > 0) notes.push(`${res.invalid.length} 个文件没能导入（不是 PDF，或读取失败）`)
   if (notes.length > 0) showToast(notes.join('；'))
-  if (res.imported.length === 0) return
+  if (res.imported.length === 0 && res.restored.length === 0) return
   await refreshShelf()
-  for (const r of res.imported) void generateThumb(r.id)
-  window.dispatchEvent(new CustomEvent('pl:imported', { detail: res.imported.map((r) => r.id) }))
+  for (const r of [...res.imported, ...res.restored]) void generateThumb(r.id)
+  if (res.imported.length > 0) window.dispatchEvent(new CustomEvent('pl:imported', { detail: res.imported.map((r) => r.id) }))
 }
 
 /* ── 拖进窗口导入 ── */
@@ -717,20 +915,90 @@ function initDrop(): void {
 /* ── 启动 ── */
 
 export function initShelf(): void {
-  $('#import-btn').addEventListener('click', async () => {
-    await handleImport(await window.paperlite.importPdfs())
+  // 「导入」：PDF 文件，或者从 Zotero 搬过来
+  $('#import-btn').addEventListener('click', () => {
+    const box = h('div', { class: 'menu' },
+      menuItem('PDF 文件…', async () => {
+        closePopover?.()
+        await handleImport(await window.paperlite.importPdfs())
+      }),
+      menuItem('从 Zotero 导入…', () => {
+        closePopover?.()
+        // 不直接 import 那个模块（它要用这里的 refreshShelf，互相引用），发个事件让它自己开
+        window.dispatchEvent(new CustomEvent('pl:open-zotero'))
+      }))
+    openPopover($('#import-btn'), box, { width: 200, align: 'end' })
   })
   $('#ai-settings-btn').addEventListener('click', () => void openAiSettings())
-  $('#search').addEventListener('input', renderGrid)
-  $('#cat-all').addEventListener('click', () => {
-    active = 'all'
-    render()
+  // 边打字边筛会重画卡片：先选着的论文有的会看不见，选择作废
+  $('#search').addEventListener('input', () => {
+    clearSelection(false)
+    renderGrid()
   })
-  $('#cat-none').addEventListener('click', () => {
-    active = 'none'
-    render()
-  })
+  $('#cat-all').addEventListener('click', () => setActive('all'))
+  $('#cat-none').addEventListener('click', () => setActive('none'))
+  $('#cat-trash').addEventListener('click', () => setActive('trash'))
   $('#cat-add').addEventListener('click', () => void createCategory($('#cat-add')))
+  // 回收站：全部彻底删掉
+  $('#trash-empty').addEventListener('click', () =>
+    confirmBox($('#trash-empty'), {
+      title: `彻底删掉回收站里的 ${trashItems.length} 篇？`,
+      text: '它们的笔记、讨论记录和文件都会删掉，找不回来。',
+      ok: '全部删除',
+      width: 340
+    }, async () => {
+      const n = await window.paperlite.emptyTrash()
+      showToast(`已彻底删除 ${n} 篇`)
+      await refreshShelf()
+    })
+  )
+  // 多选：开了之后点卡片是勾选；按 Esc 或者再点一下退出
+  $('#select-btn').addEventListener('click', () => {
+    if (selecting) clearSelection()
+    else {
+      selecting = true
+      render()
+    }
+  })
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || selected.size === 0) return
+    // 弹层开着时 Esc 先关弹层
+    if ($('#popover').hidden === false) return
+    clearSelection()
+  })
+  $('#sel-bar').addEventListener('click', async (e) => {
+    const act = e.target instanceof Element ? e.target.closest('button')?.dataset.act : undefined
+    if (!act) return
+    if (act === 'cancel') {
+      clearSelection()
+      return
+    }
+    if (act === 'select-all') {
+      for (const r of shown) selected.add(r.id)
+      render()
+      return
+    }
+    const ids = selectedIds()
+    if (ids.length === 0) return
+    if (act === 'cite') {
+      await copyCitations(ids, 'gbt7714')
+      return
+    }
+    if (act === 'bibtex') {
+      await copyCitations(ids, 'bibtex')
+      return
+    }
+    if (act === 'category') {
+      openCategoryPicker($('#sel-bar [data-act="category"]'), ids)
+      return
+    }
+    if (act === 'trash') {
+      const n = await window.paperlite.deleteReadings(ids)
+      showToast(`已把 ${n} 篇移出书架，30 天内可以在回收站里找回`)
+      clearSelection()
+      await refreshShelf()
+    }
+  })
   // 后台会连续推来很多次更新（每篇查完出版信息、译完标题、写完简介各一次）：攒一攒再刷新
   let refreshTimer = 0
   const refreshSoon = (): void => {

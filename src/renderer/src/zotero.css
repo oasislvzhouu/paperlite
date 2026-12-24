@@ -1,0 +1,143 @@
+/* ── 从 Zotero 导入窗口 ────────────────────────────────────────────────────
+   和下载、用量、设置几个窗口一个样子：上面说明和选项，中间一篇一行的清单，下面一行按钮。 */
+#zotero {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.5);
+}
+:root[data-theme='light'] #zotero,
+:root[data-theme='sepia'] #zotero { background: rgba(42, 36, 30, 0.34); }
+
+.zo-box {
+  position: relative;
+  width: min(880px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 26px 30px 22px;
+  border-radius: 14px;
+  background: var(--raise);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--pop-shadow);
+  animation: hc-in 0.14s ease-out;
+}
+#zotero-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  font-size: 15px;
+}
+#zotero-close:hover { background: var(--accent-weak); color: var(--text); border: 0; }
+#zotero h2 { margin: 0 0 10px; font: 400 21px/1.3 var(--font-title); }
+.zo-hint { margin: 0 0 10px; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+.zo-hint.bad { color: var(--danger); }
+.zo-summary { margin: 8px 0 10px; padding: 9px 13px; border-radius: 9px; background: var(--accent-weak); font-size: 13px; line-height: 1.65; }
+.zo-row { display: flex; align-items: center; gap: 10px; margin: 6px 0; min-width: 0; font-size: 13px; }
+.zo-k { flex: none; color: var(--muted); font-size: 13px; }
+.zo-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zo-input {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+.zo-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-weak); }
+.zo-opt { display: inline-flex; align-items: center; gap: 6px; margin-right: 18px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.zo-opt input { margin: 0; accent-color: var(--accent); }
+
+/* 清单 */
+.zo-list-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 10px; }
+.zo-list-head .zo-hint { margin: 0; }
+.zo-list { margin-top: 4px; max-height: min(44vh, 440px); overflow-y: auto; border-top: 1px solid var(--hairline); }
+.zo-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 13px;
+}
+.zo-item.off .zo-item-title { color: var(--muted); }
+.zo-item input[type='checkbox'] { margin: 0; accent-color: var(--accent); }
+.zo-item-main { min-width: 0; }
+.zo-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zo-item-meta { margin-top: 1px; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zo-state { font-size: 12.5px; text-align: right; white-space: nowrap; color: var(--muted); }
+.zo-state.ok { color: #2fb38a; }
+.zo-state.warn { color: #d9922b; }
+
+/* 进度 */
+.zo-progress { margin-top: 14px; }
+.zo-progress-text { font-size: 13.5px; margin-bottom: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zo-bar { height: 6px; border-radius: 3px; background: var(--accent-weak); overflow: hidden; }
+.zo-bar > i { display: block; height: 100%; width: var(--p); border-radius: 3px; background: var(--accent); transition: width 0.2s; }
+.zo-bar.busy > i { width: 100%; background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: zo-slide 1.1s linear infinite; background-size: 50% 100%; }
+@keyframes zo-slide { from { transform: translateX(-100%); } to { transform: translateX(200%); } }
+.zo-results { margin: 10px 0 0; padding: 0; list-style: none; font-size: 13.5px; line-height: 1.8; }
+.zo-results li { margin: 0; }
+.zo-results .bad { color: var(--danger); }
+.zo-more { margin-top: 8px; color: var(--muted); font-size: 12.5px; }
+.zo-more summary { cursor: pointer; }
+.zo-more[open] summary { margin-bottom: 4px; }
+.zo-more div { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.6; }
+
+/* 底部一行 */
+.zo-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+}
+.zo-foot .zo-hint { margin: 0; }
+.zo-btns { display: flex; flex: none; gap: 8px; }
+.zo-btn {
+  flex: none;
+  padding: 6px 15px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--raise);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.zo-btn:hover { border-color: var(--accent); }
+.zo-btn:disabled { opacity: 0.55; cursor: default; }
+.zo-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.zo-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.zo-link:hover { text-decoration: underline; border: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .zo-box { animation: none; }
+  .zo-bar > i { transition: none; animation: none !important; }
+}

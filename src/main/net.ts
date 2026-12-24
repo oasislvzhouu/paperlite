@@ -86,13 +86,23 @@ export async function fetchAny(url: string, timeoutMs = 10_000, headers: Record<
 /** 读响应体也带硬超时：头回来了、正文卡住不动的情况也有 */
 export const bodyText = (res: Response, ms = 20_000): Promise<string> => withTimer(res.text(), ms, '读取响应')
 
-/** 取 JSON；404 当作"没查到"抛 HttpFail，别的状态码另外记一笔 */
-export async function getJson(url: string, timeoutMs = 10_000): Promise<AnyRec> {
-  const res = await fetchAny(url, timeoutMs)
-  if (!res.ok) {
+/** 取 JSON；404 当作"没查到"抛 HttpFail，别的状态码另外记一笔。
+ *  429 是对方嫌来得太勤：等一会儿再试（最多 tries 次，一次比一次等得久），还不行才算失败 */
+export async function getJson(url: string, timeoutMs = 10_000, tries = 3): Promise<AnyRec> {
+  for (let i = 1; ; i++) {
+    const res = await fetchAny(url, timeoutMs)
+    if (res.ok) return (await res.json()) as AnyRec
+    const host = new URL(url).host
+    if (res.status === 429 && i < tries) {
+      // 对方说了多久之后再来就听它的；没说就 3 秒、6 秒往上加
+      const retryAfter = Number(res.headers.get('retry-after'))
+      const wait = Math.min(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 3000 * i, 15_000)
+      console.warn(`[paperlite-net] ${host} 限流了（HTTP 429），${Math.round(wait / 1000)} 秒后重试`)
+      await new Promise((r) => setTimeout(r, wait))
+      continue
+    }
     // 404 是正常的"没查到"，别的状态码（限流、超预算）值得记一笔
-    if (res.status !== 404) console.warn(`[paperlite-net] ${new URL(url).host} 回了 HTTP ${res.status}：${(await res.text().catch(() => '')).slice(0, 160)}`)
+    if (res.status !== 404) console.warn(`[paperlite-net] ${host} 回了 HTTP ${res.status}：${(await res.text().catch(() => '')).slice(0, 160)}`)
     throw new HttpFail(res.status, `HTTP ${res.status}`)
   }
-  return (await res.json()) as AnyRec
 }
