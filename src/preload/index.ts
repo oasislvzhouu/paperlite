@@ -15,7 +15,10 @@ import type {
   OcrRecognizeResult,
   OpenReadingResult,
   PaperMeta,
-  ShelfItem
+  ShelfItem,
+  UsagePrices,
+  UsageRange,
+  UsageStats
 } from '../shared/types'
 
 /**
@@ -136,6 +139,13 @@ const api = {
   jcrStatus: (): Promise<JcrStatus> => ipcRenderer.invoke('jcr:status'),
   /** 导入期刊数据文件（JCR、分区表、CCF 目录的 CSV）。不给路径就弹文件选择框 */
   jcrImport: (paths?: string[]): Promise<JcrImportResult> => ipcRenderer.invoke('jcr:import', paths),
+
+  /* ── 大模型用量统计 ── */
+  /** 某段时间里的调用次数、tokens、按用途 / 模型 / 每天的明细 */
+  usageStats: (range: UsageRange): Promise<UsageStats> => ipcRenderer.invoke('usage:stats', range),
+  usageClear: (): Promise<boolean> => ipcRenderer.invoke('usage:clear'),
+  /** 保存各模型的单价（元 / 百万 tokens），整份替换 */
+  usageSavePrices: (prices: UsagePrices): Promise<UsagePrices> => ipcRenderer.invoke('usage:prices:save', prices),
 
   /* ── 与 AI 讨论论文 ── */
   listChats: (readingId: number): Promise<ChatSummary[]> => ipcRenderer.invoke('chat:list', readingId),

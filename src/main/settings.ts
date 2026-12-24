@@ -1,6 +1,7 @@
 import { app } from 'electron'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { UsagePrices } from '../shared/types'
 
 export interface LlmSettings {
   baseUrl: string
@@ -41,6 +42,8 @@ export interface AppSettings {
   llm: LlmSettings
   assistant: AssistantSettings
   keys: LookupKeys
+  /** 各模型的单价（元 / 百万 tokens），用量统计据此估算费用；没填的模型只记 tokens */
+  prices: UsagePrices
 }
 
 const settingsPath = (): string => join(app.getPath('userData'), 'settings.json')
@@ -52,7 +55,8 @@ const DEFAULTS: AppSettings = {
     model: 'glm-5.3-flash'
   },
   assistant: { profiles: [], chat: null, light: null },
-  keys: {}
+  keys: {},
+  prices: {}
 }
 
 /** 各厂商的 OpenAI 兼容地址与一个拿得出手的默认模型 */
@@ -98,6 +102,45 @@ const validKeys = (k: Partial<LookupKeys> | undefined): LookupKeys => ({
   ...(typeof k?.openalex === 'string' && k.openalex ? { openalex: k.openalex } : {})
 })
 
+/** 单价只留不小于 0 的数（界面提交上来的可能是数字也可能是数字串）；三个都没填的模型不存 */
+export const validPrices = (p: unknown): UsagePrices => {
+  const out: UsagePrices = {}
+  if (!p || typeof p !== 'object') return out
+  const num = (v: unknown): number | undefined => {
+    if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? v : undefined
+    if (typeof v !== 'string' || v.trim() === '') return undefined
+    const n = Number(v.trim())
+    return Number.isFinite(n) && n >= 0 ? n : undefined
+  }
+  for (const [model, v] of Object.entries(p as Record<string, { input?: unknown; cached?: unknown; output?: unknown }>)) {
+    if (!model.trim() || !v || typeof v !== 'object') continue
+    const input = num(v.input)
+    const cached = num(v.cached)
+    const output = num(v.output)
+    if (input !== undefined || cached !== undefined || output !== undefined)
+      out[model] = { ...(input !== undefined ? { input } : {}), ...(cached !== undefined ? { cached } : {}), ...(output !== undefined ? { output } : {}) }
+  }
+  return out
+}
+
+export const PROVIDER_NAMES: Record<string, string> = {
+  glm: '智谱 GLM',
+  deepseek: 'DeepSeek',
+  kimi: 'Kimi',
+  openai: 'OpenAI',
+  custom: '其它'
+}
+
+/** 接口地址是哪家的：段落翻译那一节只填了地址，没有厂商字段 */
+export const providerOf = (baseUrl: string): string => {
+  const u = (baseUrl ?? '').toLowerCase()
+  if (u.includes('bigmodel.cn')) return 'glm'
+  if (u.includes('deepseek.com')) return 'deepseek'
+  if (u.includes('moonshot.cn') || u.includes('moonshot.ai')) return 'kimi'
+  if (u.includes('api.openai.com')) return 'openai'
+  return 'custom'
+}
+
 export function loadSettings(): AppSettings {
   try {
     if (!existsSync(settingsPath())) return structuredClone(DEFAULTS)
@@ -110,7 +153,8 @@ export function loadSettings(): AppSettings {
         model: raw.llm?.model || DEFAULTS.llm.model
       },
       assistant: deriveAssistant(raw),
-      keys: validKeys(raw.keys)
+      keys: validKeys(raw.keys),
+      prices: validPrices(raw.prices)
     }
   } catch {
     return structuredClone(DEFAULTS)

@@ -85,7 +85,12 @@ export function registerAiSettingsIpc(): void {
       if (!profile.model) return { ok: false, message: '还没有填模型名', ms: 0 }
       const t0 = Date.now()
       try {
-        const text = await aiChat([{ role: 'user', content: '请只回复两个字：收到' }], { profile, maxTokens: 2048, timeoutMs: 60_000 })
+        const text = await aiChat([{ role: 'user', content: '请只回复两个字：收到' }], {
+          profile,
+          maxTokens: 2048,
+          timeoutMs: 60_000,
+          purpose: 'test'
+        })
         return { ok: text.trim().length > 0, message: text.trim().slice(0, 40) || '接口通了，但模型没有返回内容', ms: Date.now() - t0 }
       } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : String(err), ms: Date.now() - t0 }

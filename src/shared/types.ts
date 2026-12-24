@@ -285,3 +285,63 @@ export interface ChatSendResult {
   stopped?: boolean
   error?: string
 }
+
+/* ── 大模型用量统计 ── */
+
+/** 这次调用是干什么的 */
+export type UsagePurpose = 'translate' | 'title' | 'summary' | 'chat' | 'formula' | 'explain' | 'page' | 'test'
+
+export type UsageRange = 'today' | '7d' | '30d' | 'all'
+
+export interface UsageTotals {
+  /** 调用次数（失败的也算） */
+  calls: number
+  failed: number
+  /** 其中接口没有返回用量的次数 */
+  unknown: number
+  /** 没命中缓存的输入 tokens */
+  input: number
+  output: number
+  /** 命中缓存的输入 tokens */
+  cacheRead: number
+  /** 写入缓存的输入 tokens */
+  cacheWrite: number
+  /** 按用户填的单价估算的费用（元）；没填单价时为 null */
+  cost: number | null
+}
+
+export interface UsageGroup extends UsageTotals {
+  key: string
+  /** 用途的中文名，或者模型名 */
+  label: string
+  /** 模型这一路属于哪套配置（厂商） */
+  sub?: string
+}
+
+export interface UsageDay {
+  day: string
+  calls: number
+  input: number
+  output: number
+  cost: number | null
+}
+
+/** 单价：元 / 百万 tokens。cached 没填时缓存命中按 input 的价格算 */
+export interface UsagePrices {
+  [model: string]: { input?: number; cached?: number; output?: number }
+}
+
+export interface UsageStats {
+  range: UsageRange
+  /** 这段时间实际有记录的天数 */
+  days: number
+  totals: UsageTotals
+  byPurpose: UsageGroup[]
+  byModel: UsageGroup[]
+  byDay: UsageDay[]
+  prices: UsagePrices
+  /** 这段时间里调用过、但还没填全单价的模型 */
+  unpriced: string[]
+  /** 单价编辑区列出的模型：调用过的 + 当前配置的 */
+  priceModels: string[]
+}

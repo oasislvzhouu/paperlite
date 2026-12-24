@@ -88,8 +88,10 @@
 }
 #shelf-header .spacer { flex: 1; }
 #shelf-header button { border-radius: 999px; padding: 6px 15px; font-size: 13px; }
-#ai-settings-btn { background: transparent; border-color: transparent; color: var(--muted); }
-#ai-settings-btn:hover { color: var(--text); border-color: var(--hairline); background: var(--raise); }
+#ai-settings-btn,
+#usage-btn { background: transparent; border-color: transparent; color: var(--muted); }
+#ai-settings-btn:hover,
+#usage-btn:hover { color: var(--text); border-color: var(--hairline); background: var(--raise); }
 
 /* ── 分类栏 ── */
 #shelf-body {

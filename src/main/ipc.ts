@@ -10,6 +10,7 @@ import { registerJournalIpc } from './journal-import'
 import { aiBusy, registerMetaIpc } from './meta'
 import { ocrDetectPages, ocrRecognize, ocrStatus } from './ocr'
 import { deleteReadingExtras, listShelf } from './shelf'
+import { registerUsageIpc } from './usage'
 import { explainImage, llmStatus, parsePageFormulas, recognizeFormula, translateParagraphs } from './llm'
 import type { ImportResult, OpenReadingResult, OcrProgress, OcrRecognizeResult, ReadingMeta, ShelfItem } from '../shared/types'
 
@@ -20,6 +21,7 @@ export function registerIpc(): void {
   registerChatIpc()
   registerAiSettingsIpc()
   registerJournalIpc()
+  registerUsageIpc()
 
   ipcMain.handle('library:list', (): ShelfItem[] => {
     const rows = listShelf().map((r) => (r.meta ? { ...r, meta: { ...r.meta, busy: aiBusy(r.id) } } : r))

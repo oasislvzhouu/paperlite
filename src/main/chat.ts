@@ -78,6 +78,7 @@ export function registerChatIpc(): void {
       let partial = ''
       try {
         const answer = await aiChat(messages, {
+          purpose: 'chat',
           signal: ac.signal,
           onDelta: (delta) => {
             partial += delta

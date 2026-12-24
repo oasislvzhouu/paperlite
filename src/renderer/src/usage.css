@@ -1,0 +1,202 @@
+/* ── 用量统计窗口 ─────────────────────────────────────────────────────────
+   和"模型设置"窗口一个样子：居中的卡片，下面是数字和两张明细表。 */
+#usage-stats {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.5);
+}
+:root[data-theme='light'] #usage-stats,
+:root[data-theme='sepia'] #usage-stats { background: rgba(42, 36, 30, 0.34); }
+
+.us-box {
+  position: relative;
+  width: min(760px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 26px 30px 22px;
+  border-radius: 14px;
+  background: var(--raise);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--pop-shadow);
+  animation: hc-in 0.14s ease-out;
+}
+#usage-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  font-size: 15px;
+}
+#usage-close:hover { background: var(--accent-weak); color: var(--text); border: 0; }
+.us-box h2 {
+  margin: 0 0 4px;
+  font: 400 21px/1.3 var(--font-title);
+}
+.us-box h3 { margin: 0 0 8px; font: 600 14px/1.4 var(--font-ui); }
+.us-hint { margin: 0 0 8px; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+.us-empty { margin: 18px 0; padding: 18px; border: 1px dashed var(--hairline); border-radius: 10px; color: var(--muted); font-size: 13px; text-align: center; }
+.us-sec { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--hairline); }
+
+/* 时间段 */
+.us-ranges { display: flex; gap: 6px; margin: 14px 0 14px; }
+.us-range {
+  padding: 4px 13px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.us-range:hover { border-color: var(--accent); color: var(--text); }
+.us-range.on { background: var(--accent-weak); border-color: transparent; color: var(--accent); font-weight: 600; }
+
+/* 四个总数 */
+.us-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.us-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 11px 14px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.us-tile-k { color: var(--muted); font-size: 12px; }
+.us-tile-v {
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.us-tile-sub { color: var(--muted); font-size: 11.5px; line-height: 1.4; min-height: 1.4em; }
+
+/* 每天的柱子 */
+.us-chart-wrap { margin-top: 14px; }
+.us-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.us-legend .us-sw { margin-left: 8px; }
+.us-sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.us-chart { display: flex; align-items: flex-end; gap: 2px; height: 112px; padding-top: 4px; }
+.us-col { display: flex; flex: 1; flex-direction: column; align-items: center; min-width: 0; height: 100%; }
+.us-bar {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: stretch;
+  width: 100%;
+  max-width: 28px;
+  min-height: 2px;
+  border-bottom: 1px solid var(--hairline);
+}
+.us-bar i { display: block; width: 100%; min-height: 0; }
+.us-in { background: color-mix(in srgb, var(--accent) 38%, var(--muted)); }
+.us-out { background: var(--accent); }
+.us-col-label { height: 16px; margin-top: 3px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+
+/* 明细表 */
+.us-tables { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; }
+.us-table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.us-table th {
+  padding: 4px 6px;
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--hairline);
+}
+.us-table td { padding: 6px; border-bottom: 1px solid var(--hairline); vertical-align: top; }
+.us-table tr:last-child td { border-bottom: 0; }
+.us-table .num { text-align: right; white-space: nowrap; }
+.us-name { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.us-sub { display: block; color: var(--muted); font-size: 11.5px; }
+.us-fail { color: var(--danger); font-size: 11.5px; }
+
+/* 单价 */
+.us-prices { display: flex; flex-direction: column; }
+.us-price-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(0, 1fr));
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.us-price-row.head { padding: 2px 0 6px; }
+.us-price-row.head .us-name,
+.us-price-row.head .us-price-cell { color: var(--muted); font-size: 12px; font-weight: 400; }
+.us-price-row .us-name { font-size: 12.5px; }
+.us-price-cell { display: block; text-align: right; }
+.us-price-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: right;
+  outline: none;
+}
+.us-price-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-weak); }
+.us-save-state { display: inline-block; margin-top: 8px; color: var(--muted); font-size: 12.5px; }
+.us-save-state.ok { color: #2fb38a; }
+.us-save-state.bad { color: var(--danger); }
+
+/* 底部一行 */
+.us-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+}
+.us-foot .us-hint { margin: 0; }
+.us-btn {
+  flex: none;
+  padding: 5px 13px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--raise);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.us-btn:hover { border-color: var(--accent); }
+.us-btn.danger { color: #fff; background: #c5442d; border-color: #c5442d; }
+
+@media (max-width: 680px) {
+  .us-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .us-tables { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) { .us-box { animation: none; } }

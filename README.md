@@ -22,6 +22,9 @@
     打开时自动做文字识别，排版建立在识别结果上，见下文"扫描件文字识别"
 - **与 AI 讨论论文**：阅读器右侧的讨论面板，回答以论文正文为准；对话按论文保存；
   在正文里选中一段文字点「问 AI」可以就那一段提问
+- **用量统计**：书架顶栏的「用量统计」。每次调用大模型都记一笔——次数、输入 / 输出 / 缓存命中的 tokens
+  （取接口自己报的数）、成败；按今天、近 7 天、近 30 天、全部汇总，有每天的趋势和按用途（段落翻译、
+  标题翻译、简介、AI 讨论、公式识别……）、按模型的明细。填上单价后还能估算费用。数据只存在本机
 - 阅读进度记忆（双模式共用，重开自动定位）
 - 移出书架（本地文件放进回收目录，反悔时可以找回）
 
@@ -45,6 +48,9 @@
   「讨论与简介」和「标题翻译」可以各选一套模型。可以取模型的可用列表、测试连接。
   请求走 OpenAI 兼容的 `/chat/completions`，流式输出；智谱、DeepSeek、Kimi 的思考强度默认调到最低档。
 - **段落翻译**：阅读器里「译」按钮的配置，和 AI 助手互不影响（Anthropic 兼容接口）。
+- **用量统计**：顶栏的「用量统计」窗口。数字来自接口返回的用量，不自己估算；失败的调用也计一次。
+  要看费用的话，在窗口里的「单价」一栏按模型填输入、缓存命中、输出的单价（元 / 百万 tokens），
+  应用不预设价格——各家会调价，以官网现价为准。
 - **期刊数据**：分区、影响因子、收录情况自动查，不需要配置——拿期刊的 ISSN 去 LetPub 的公开页面看
   （不登录；两次请求至少隔 5 秒；按期刊缓存 30 天）。LetPub 要登录才给的两样——JCR 分区和精确的影响因子——
   不去取，改为导入数据文件补上：在 [ShowJCR](https://github.com/hitfyd/ShowJCR) 仓库的
@@ -111,12 +117,14 @@ src/
 │                net：带硬超时的联网请求（直连不通再走系统代理）
 │                journal：按 ISSN 查 LetPub 的公开页面（排队限速、按期刊缓存）；letpub-parse：解析搜索页和详情页
 │                jcr-files / journal-merge / journal-import：解析导入的数据文件（JCR、分区表、CCF）、与 LetPub 的数据合并
+│                llm：段落翻译、公式识别、图表解释（Anthropic 兼容）；usage：大模型用量统计，每次调用记一行
 │                ai：OpenAI 兼容的大模型客户端（流式输出）；chat：讨论记录的存取与流式转发
 │                ai-settings：模型配置与密钥的读写（密钥只在主进程）；shelf：书架、分类、元数据的读写
 ├─ preload/     contextBridge 单一出口 window.paperlite
 ├─ renderer/    Vite + 原生 TS：书架 + pdf.js 阅读器（含 CJK cmaps 离线分发）
 │                shelf-view（卡片、分类栏、悬停简介卡、拖入导入）、chat-panel（与 AI 讨论的侧栏）、
-│                markdown（AI 回复的 Markdown 渲染，公式走 KaTeX）、ai-settings-view（模型设置窗口）
+│                markdown（AI 回复的 Markdown 渲染，公式走 KaTeX）、ai-settings-view（模型设置窗口）、
+│                usage-view（用量统计窗口）
 └─ shared/      跨进程类型
 ```
 
@@ -151,7 +159,7 @@ npm run dist
 
 `%APPDATA%/paperlite/`：`paperlite.db`（SQLite）、`library/`（PDF 文件，按 sha256 命名）、`thumbs/`（首页缩略图）、`ocr-models/`（自动下载的识别模型，如果 `resources/ocr/` 里没有）、`settings.json`（模型配置和密钥）、`trash/`（移出书架的 PDF 放在这里）。
 
-`paperlite.db` 里按论文存的有：识别结果 `ocr_pages`（按 PDF 的 SHA-256 索引）、出版信息与简介 `paper_meta`、分类 `categories` / `reading_categories`、讨论记录 `chats` / `chat_messages`，以及高亮 `highlights`。移出书架时这些跟着删除；`ocr_pages` 和段落译文 `translations` 按内容索引，保留下来下次还能用。另外两张表按期刊存、不跟着论文删除：`journal_cache`（从 LetPub 查到的分区和指标，按 ISSN）和 `journal_rows`（导入的数据文件）。
+`paperlite.db` 里按论文存的有：识别结果 `ocr_pages`（按 PDF 的 SHA-256 索引）、出版信息与简介 `paper_meta`、分类 `categories` / `reading_categories`、讨论记录 `chats` / `chat_messages`，以及高亮 `highlights`。移出书架时这些跟着删除；`ocr_pages` 和段落译文 `translations` 按内容索引，保留下来下次还能用。另外几张表不跟着论文删除：`journal_cache`（从 LetPub 查到的分区和指标，按 ISSN）、`journal_rows`（导入的数据文件）和 `llm_usage`（大模型用量，每次调用一行；在用量统计窗口里可以清空）。
 
 ## 路线图
 

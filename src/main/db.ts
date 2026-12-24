@@ -143,6 +143,24 @@ export function initDb(): void {
       data        TEXT NOT NULL,
       PRIMARY KEY (key, kind, scope)
     );
+    -- 大模型用量：每次调用一行（用途、模型、tokens、耗时、成败），只存本地。
+    -- 不跟着论文走：移出书架不清，它是账户层面的消耗。tokens 为 NULL 表示接口没返回用量
+    CREATE TABLE IF NOT EXISTS llm_usage (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      at            TEXT NOT NULL,
+      day           TEXT NOT NULL,
+      purpose       TEXT NOT NULL,
+      provider      TEXT NOT NULL,
+      model         TEXT NOT NULL,
+      input_tokens  INTEGER,
+      output_tokens INTEGER,
+      cache_read    INTEGER NOT NULL DEFAULT 0,
+      cache_write   INTEGER NOT NULL DEFAULT 0,
+      ms            INTEGER,
+      ok            INTEGER NOT NULL,
+      error         TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_llm_usage_day ON llm_usage(day);
   `)
   // 后来加的列：老库里没有就补上
   const cols = new Set((db.prepare('PRAGMA table_info(paper_meta)').all() as Array<{ name: string }>).map((c) => c.name))

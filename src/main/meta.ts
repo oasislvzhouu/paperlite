@@ -490,7 +490,7 @@ async function runTitleBatch(): Promise<void> {
         { role: 'system', content: TITLE_PROMPT },
         { role: 'user', content: JSON.stringify(items) }
       ],
-      { profile, temperature: 0.1, maxTokens: 4096, timeoutMs: 90_000 }
+      { profile, temperature: 0.1, maxTokens: 4096, timeoutMs: 90_000, purpose: 'title' }
     )
     const out = extractJson<Array<{ id?: unknown; zh?: unknown; en?: unknown }>>(text)
     for (const it of out) {
@@ -542,7 +542,7 @@ async function runSummary(readingId: number): Promise<void> {
         { role: 'system', content: SUMMARY_PROMPT },
         { role: 'user', content: info }
       ],
-      { profile, temperature: 0.3, maxTokens: 2048, timeoutMs: 120_000 }
+      { profile, temperature: 0.3, maxTokens: 2048, timeoutMs: 120_000, purpose: 'summary' }
     )
     updateMeta(readingId, { summary: tidySummary(text), summary_at: now() })
   } catch (err) {

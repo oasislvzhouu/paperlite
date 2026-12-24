@@ -1,4 +1,5 @@
-import { loadSettings } from './settings'
+import { loadSettings, providerOf } from './settings'
+import { recordUsage, type UsagePurpose } from './usage'
 
 /** 渲染层可见的状态（永远不含密钥本体） */
 export interface LlmStatus {
@@ -7,9 +8,18 @@ export interface LlmStatus {
   hasKey: boolean
 }
 
+/** 接口报的用量：input_tokens 不含命中缓存的部分，缓存的另算 */
+interface AnthropicUsage {
+  input_tokens?: number
+  output_tokens?: number
+  cache_creation_input_tokens?: number
+  cache_read_input_tokens?: number
+}
+
 interface AnthropicResponse {
   content?: Array<{ type: string; text?: string }>
   error?: { message?: string }
+  usage?: AnthropicUsage
 }
 
 /** 带 HTTP 状态码的 LLM 错误：429/5xx 是瞬时故障，可退避重试；
@@ -28,38 +38,68 @@ export function llmStatus(): LlmStatus {
   return { baseUrl: llm.baseUrl, model: llm.model, hasKey: llm.apiKey.length > 0 }
 }
 
-async function chat(prompt: string, maxTokens = 8192): Promise<string> {
+const textOf = (data: AnthropicResponse): string =>
+  (data.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join('')
+
+/** 发一次 Anthropic 兼容请求（模型取"段落翻译"那一节的配置），顺手把这次的用量记进统计 */
+async function request(body: Record<string, unknown>, purpose: UsagePurpose, timeoutMs: number): Promise<AnthropicResponse> {
   const { llm } = loadSettings()
   if (!llm.apiKey) throw new Error('未配置 API Key（settings.json → llm.apiKey）')
-  const res = await fetch(`${llm.baseUrl.replace(/\/$/, '')}/v1/messages`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': llm.apiKey,
-      authorization: `Bearer ${llm.apiKey}`,
-      'anthropic-version': '2023-06-01'
-    },
-    body: JSON.stringify({
-      model: llm.model,
-      max_tokens: maxTokens,
-      // 翻译任务不需要推理，关掉 thinking 大幅降低延迟
-      thinking: { type: 'disabled' },
-      messages: [{ role: 'user', content: prompt }]
-    }),
-    signal: AbortSignal.timeout(120_000)
-  })
-  let data: AnthropicResponse
+  const t0 = Date.now()
+  let usage: AnthropicUsage | undefined
+  let ok = false
+  let failure = ''
   try {
-    data = (await res.json()) as AnthropicResponse
+    const res = await fetch(`${llm.baseUrl.replace(/\/+$/, '')}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': llm.apiKey,
+        authorization: `Bearer ${llm.apiKey}`,
+        'anthropic-version': '2023-06-01'
+      },
+      body: JSON.stringify({ model: llm.model, ...body }),
+      signal: AbortSignal.timeout(timeoutMs)
+    })
+    let data: AnthropicResponse
+    try {
+      data = (await res.json()) as AnthropicResponse
+    } catch (err) {
+      // 网关返回的非 JSON 错误页（502/503）：按状态码报错，调用方可据此重试
+      if (res.ok) throw err
+      data = {}
+    }
+    if (!res.ok || data.error) throw new LlmHttpError(res.status, `LLM ${res.status}: ${data.error?.message ?? res.statusText}`)
+    usage = data.usage
+    ok = true
+    return data
   } catch (err) {
-    // 网关返回的非 JSON 错误页（502/503）：按状态码报错，调用方可据此重试
-    if (res.ok) throw err
-    data = {}
+    failure = err instanceof Error ? err.message : String(err)
+    throw err
+  } finally {
+    recordUsage({
+      purpose,
+      provider: providerOf(llm.baseUrl),
+      model: llm.model,
+      input: usage?.input_tokens,
+      output: usage?.output_tokens,
+      cacheRead: usage?.cache_read_input_tokens,
+      cacheWrite: usage?.cache_creation_input_tokens,
+      ms: Date.now() - t0,
+      ok,
+      error: ok ? null : failure
+    })
   }
-  if (!res.ok || data.error) {
-    throw new LlmHttpError(res.status, `LLM ${res.status}: ${data.error?.message ?? res.statusText}`)
-  }
-  return (data.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join('')
+}
+
+async function chat(prompt: string, maxTokens = 8192): Promise<string> {
+  // 翻译任务不需要推理，关掉 thinking 大幅降低延迟
+  const data = await request(
+    { max_tokens: maxTokens, thinking: { type: 'disabled' }, messages: [{ role: 'user', content: prompt }] },
+    'translate',
+    120_000
+  )
+  return textOf(data)
 }
 
 function extractJsonArray(text: string): unknown {
@@ -106,19 +146,9 @@ const PAGE_PROMPT_HEADER =
 export async function parsePageStructured(dataUrl: string): Promise<ParsedBlock[]> {
   const mm = /^data:image\/(png|jpeg);base64,(.+)$/.exec(dataUrl)
   if (!mm) throw new Error('页面图片格式不支持')
-  const { llm } = loadSettings()
-  if (!llm.apiKey) throw new Error('未配置 API Key')
   const mediaType = mm[1] === 'png' ? 'image/png' : 'image/jpeg'
-  const res = await fetch(`${llm.baseUrl.replace(/\/$/, '')}/v1/messages`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': llm.apiKey,
-      authorization: `Bearer ${llm.apiKey}`,
-      'anthropic-version': '2023-06-01'
-    },
-    body: JSON.stringify({
-      model: llm.model,
+  const data = await request(
+    {
       max_tokens: 16000,
       thinking: { type: 'disabled' },
       messages: [
@@ -130,12 +160,11 @@ export async function parsePageStructured(dataUrl: string): Promise<ParsedBlock[
           ]
         }
       ]
-    }),
-    signal: AbortSignal.timeout(180_000)
-  })
-  const data = (await res.json()) as AnthropicResponse
-  if (!res.ok || data.error) throw new Error(`LLM ${res.status}: ${data.error?.message ?? res.statusText}`)
-  const raw = (data.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join('')
+    },
+    'page',
+    180_000
+  )
+  const raw = textOf(data)
   const jsonText = raw.replace(/```(?:json)?/g, '')
   const start = jsonText.indexOf('{')
   const end = jsonText.lastIndexOf('}')
@@ -151,19 +180,9 @@ export async function parsePageStructured(dataUrl: string): Promise<ParsedBlock[
 export async function parsePageFormulas(dataUrl: string): Promise<string[]> {
   const mm = /^data:image\/(png|jpeg);base64,(.+)$/.exec(dataUrl)
   if (!mm) throw new Error('页面图片格式不支持')
-  const { llm } = loadSettings()
-  if (!llm.apiKey) throw new Error('未配置 API Key')
   const mediaType = mm[1] === 'png' ? 'image/png' : 'image/jpeg'
-  const res = await fetch(`${llm.baseUrl.replace(/\/$/, '')}/v1/messages`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': llm.apiKey,
-      authorization: `Bearer ${llm.apiKey}`,
-      'anthropic-version': '2023-06-01'
-    },
-    body: JSON.stringify({
-      model: llm.model,
+  const data = await request(
+    {
       max_tokens: 8192,
       thinking: { type: 'disabled' },
       messages: [
@@ -183,12 +202,11 @@ export async function parsePageFormulas(dataUrl: string): Promise<string[]> {
           ]
         }
       ]
-    }),
-    signal: AbortSignal.timeout(180_000)
-  })
-  const data = (await res.json()) as AnthropicResponse
-  if (!res.ok || data.error) throw new Error(`LLM ${res.status}: ${data.error?.message ?? res.statusText}`)
-  const raw = (data.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join('')
+    },
+    'page',
+    180_000
+  )
+  const raw = textOf(data)
   const jsonText = raw.replace(/```(?:json)?/g, '')
   const start = jsonText.indexOf('[')
   const end = jsonText.lastIndexOf(']')
@@ -206,19 +224,9 @@ export async function parsePageFormulas(dataUrl: string): Promise<string[]> {
 export async function recognizeFormula(dataUrl: string): Promise<string> {
   const m = /^data:image\/(png|jpeg);base64,(.+)$/.exec(dataUrl)
   if (!m) throw new Error('公式图片格式不支持（需 PNG/JPEG dataURL）')
-  const { llm } = loadSettings()
-  if (!llm.apiKey) throw new Error('未配置 API Key')
   const mediaType = m[1] === 'png' ? 'image/png' : 'image/jpeg'
-  const res = await fetch(`${llm.baseUrl.replace(/\/$/, '')}/v1/messages`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': llm.apiKey,
-      authorization: `Bearer ${llm.apiKey}`,
-      'anthropic-version': '2023-06-01'
-    },
-    body: JSON.stringify({
-      model: llm.model,
+  const data = await request(
+    {
       max_tokens: 1024,
       thinking: { type: 'disabled' },
       messages: [
@@ -233,13 +241,11 @@ export async function recognizeFormula(dataUrl: string): Promise<string> {
           ]
         }
       ]
-    }),
-    signal: AbortSignal.timeout(90_000)
-  })
-  const data = (await res.json()) as AnthropicResponse
-  if (!res.ok || data.error) throw new Error(`LLM ${res.status}: ${data.error?.message ?? res.statusText}`)
-  const raw = (data.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join('')
-  return raw
+    },
+    'formula',
+    90_000
+  )
+  return textOf(data)
     .replace(/```(?:latex|tex)?/g, '')
     .replace(/^\$+|\$+$/g, '')
     .replace(/^\\\[|\\\]$/g, '')
@@ -364,23 +370,13 @@ export async function translateParagraphs(
 export async function explainImage(dataUrl: string, kind: 'formula' | 'figure'): Promise<string> {
   const m = /^data:image\/(png|jpeg);base64,(.+)$/.exec(dataUrl)
   if (!m) throw new Error('图片格式不支持（需 PNG/JPEG dataURL）')
-  const { llm } = loadSettings()
-  if (!llm.apiKey) throw new Error('未配置 API Key')
   const mediaType = m[1] === 'png' ? 'image/png' : 'image/jpeg'
   const ask =
     kind === 'formula'
       ? '这是一篇学术论文中的公式。请用简体中文回答：1) 它表达的是什么关系/含义；2) 各个符号分别代表什么；3) 它在论文中的作用。直接给结论，200 字以内，不要客套话。'
       : '这是一篇学术论文中的图表。请用简体中文回答：1) 它展示了什么；2) 横纵轴或各元素代表什么；3) 作者想说明的主要结论。直接给结论，200 字以内，不要客套话。'
-  const res = await fetch(`${llm.baseUrl.replace(/\/$/, '')}/v1/messages`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': llm.apiKey,
-      authorization: `Bearer ${llm.apiKey}`,
-      'anthropic-version': '2023-06-01'
-    },
-    body: JSON.stringify({
-      model: llm.model,
+  const data = await request(
+    {
       max_tokens: 1024,
       thinking: { type: 'disabled' },
       messages: [
@@ -392,14 +388,9 @@ export async function explainImage(dataUrl: string, kind: 'formula' | 'figure'):
           ]
         }
       ]
-    }),
-    signal: AbortSignal.timeout(90_000)
-  })
-  const data = (await res.json()) as AnthropicResponse
-  if (!res.ok || data.error) throw new Error(`LLM ${res.status}: ${data.error?.message ?? res.statusText}`)
-  return (data.content ?? [])
-    .filter((c) => c.type === 'text')
-    .map((c) => c.text ?? '')
-    .join('')
-    .trim()
+    },
+    'explain',
+    90_000
+  )
+  return textOf(data).trim()
 }

@@ -22,6 +22,7 @@
             <input id="search" type="search" placeholder="搜索标题、期刊、作者或关键词" autocomplete="off" />
           </div>
           <span class="spacer"></span>
+          <button id="usage-btn" title="大模型调用的用量统计">用量统计</button>
           <button id="ai-settings-btn" title="模型与论文信息查询的设置">模型设置</button>
           <button id="import-btn" class="primary">导入 PDF</button>
         </header>
@@ -51,6 +52,14 @@
         <div class="as-box" role="dialog" aria-modal="true" aria-labelledby="ai-settings-title">
           <button id="ai-settings-close" type="button" title="关闭">✕</button>
           <div id="ai-settings-body"></div>
+        </div>
+      </div>
+      <div id="usage-stats" hidden>
+        <div class="us-box" role="dialog" aria-modal="true" aria-labelledby="usage-title">
+          <button id="usage-close" type="button" title="关闭">✕</button>
+          <h2 id="usage-title">用量统计</h2>
+          <div id="usage-main"></div>
+          <div id="usage-prices"></div>
         </div>
       </div>
 
