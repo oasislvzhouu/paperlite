@@ -37,7 +37,7 @@ const bigrams = (s: string): string[] => {
 
 /** 两个标题的贴合程度。西文：共同词占较短那个的比例；
  *  含中文的：相邻两字的重合度（Dice）——按单字算太宽松，"基于深度学习的轴承故障诊断"和"基于域泛化的轴承故障诊断"会被当成同一篇 */
-const titleSim = (a: string | null | undefined, b: string | null | undefined): number => {
+export const titleSim = (a: string | null | undefined, b: string | null | undefined): number => {
   if (!a || !b) return 0
   if (/[\u3400-\u9fff\uf900-\ufaff]/.test(a) || /[\u3400-\u9fff\uf900-\ufaff]/.test(b)) {
     const x = bigrams(a)

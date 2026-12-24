@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { UsagePrices } from '../shared/types'
+import type { FetchSettings, UsagePrices } from '../shared/types'
 
 export interface LlmSettings {
   baseUrl: string
@@ -44,6 +44,8 @@ export interface AppSettings {
   keys: LookupKeys
   /** 各模型的单价（元 / 百万 tokens），用量统计据此估算费用；没填的模型只记 tokens */
   prices: UsagePrices
+  /** 「论文下载」系统（走学校 VPN 下 PDF 的那套 Python 脚本）在哪、用哪个 Python 跑 */
+  fetch: FetchSettings
 }
 
 const settingsPath = (): string => join(app.getPath('userData'), 'settings.json')
@@ -56,7 +58,8 @@ const DEFAULTS: AppSettings = {
   },
   assistant: { profiles: [], chat: null, light: null },
   keys: {},
-  prices: {}
+  prices: {},
+  fetch: { systemDir: '', python: '' }
 }
 
 /** 各厂商的 OpenAI 兼容地址与一个拿得出手的默认模型 */
@@ -154,7 +157,12 @@ export function loadSettings(): AppSettings {
       },
       assistant: deriveAssistant(raw),
       keys: validKeys(raw.keys),
-      prices: validPrices(raw.prices)
+      prices: validPrices(raw.prices),
+      fetch: {
+        // 默认放在桌面的「论文下载」；python 留空表示自动找
+        systemDir: (typeof raw.fetch?.systemDir === 'string' && raw.fetch.systemDir.trim()) || join(app.getPath('home'), 'Desktop', '论文下载'),
+        python: typeof raw.fetch?.python === 'string' ? raw.fetch.python.trim() : ''
+      }
     }
   } catch {
     return structuredClone(DEFAULTS)

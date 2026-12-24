@@ -1,0 +1,186 @@
+/* ── 下载论文窗口 ─────────────────────────────────────────────────────────
+   和设置、用量两个窗口一个样子，略宽一点：左边一行一篇的清单，右边是状态。 */
+#fetch {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(0, 0, 0, 0.5);
+}
+:root[data-theme='light'] #fetch,
+:root[data-theme='sepia'] #fetch { background: rgba(42, 36, 30, 0.34); }
+
+.fx-box {
+  position: relative;
+  width: min(860px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 26px 30px 22px;
+  border-radius: 14px;
+  background: var(--raise);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--pop-shadow);
+  animation: hc-in 0.14s ease-out;
+}
+#fetch-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  font-size: 15px;
+}
+#fetch-close:hover { background: var(--accent-weak); color: var(--text); border: 0; }
+#fetch h2 { margin: 0 0 10px; font: 400 21px/1.3 var(--font-title); }
+.fx-hint { margin: 0 0 8px; color: var(--muted); font-size: 12.5px; line-height: 1.65; }
+.fx-note { color: var(--muted); font-size: 12.5px; line-height: 1.5; min-width: 0; }
+.fx-note.bad { color: var(--danger); }
+.fx-row { display: flex; align-items: center; gap: 10px; margin: 8px 0; min-width: 0; }
+
+/* 页签 */
+.fx-tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+.fx-tab {
+  padding: 4px 13px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.fx-tab:hover { border-color: var(--accent); color: var(--text); }
+.fx-tab.on { background: var(--accent-weak); border-color: transparent; color: var(--accent); font-weight: 600; }
+
+/* 输入 */
+.fx-textarea,
+.fx-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  outline: none;
+  resize: vertical;
+}
+.fx-textarea:focus,
+.fx-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-weak); }
+.fx-textarea::placeholder,
+.fx-input::placeholder { color: var(--muted); opacity: 0.75; }
+.fx-field { display: grid; grid-template-columns: 6em minmax(0, 1fr); align-items: center; gap: 10px; margin: 6px 0; }
+.fx-field-k { color: var(--muted); font-size: 13px; }
+
+/* 清单 */
+.fx-list-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; }
+.fx-list-head .fx-hint { margin: 0; }
+.fx-list { margin-top: 4px; max-height: min(46vh, 460px); overflow-y: auto; border-top: 1px solid var(--hairline); }
+.fx-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 4px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 13px;
+}
+.fx-item.off .fx-item-title { color: var(--muted); }
+.fx-item input[type='checkbox'] { margin: 0; accent-color: var(--accent); }
+.fx-item-main { min-width: 0; }
+.fx-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-item-meta { margin-top: 1px; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fx-badges { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+.fx-badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent-weak);
+  color: var(--accent);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.fx-badge.oa { background: color-mix(in srgb, #2fb38a 18%, transparent); color: #2fb38a; }
+.fx-state { min-width: 9em; max-width: 24em; text-align: right; font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.fx-state.ok { color: #2fb38a; }
+.fx-state.bad { color: var(--danger); }
+.fx-state.dim { color: var(--muted); }
+
+/* 进度 */
+.fx-progress { display: flex; align-items: center; gap: 12px; margin-top: 12px; font-size: 13px; }
+.fx-progress-text { flex: 1; min-width: 0; }
+.fx-progress-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.fx-log {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  max-height: 124px;
+  overflow-y: auto;
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--muted);
+  font: 12px/1.6 var(--font-mono, ui-monospace, Consolas, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fx-summary { margin: 10px 0 0; font-size: 13.5px; }
+.fx-summary.bad { color: var(--danger); }
+.fx-warn { color: #c5442d; font-size: 12.5px; line-height: 1.5; min-width: 0; }
+
+/* 底部一行 */
+.fx-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+}
+.fx-foot .fx-hint { margin: 0; }
+.fx-btn {
+  flex: none;
+  padding: 6px 15px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--raise);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.fx-btn:hover { border-color: var(--accent); }
+.fx-btn:disabled { opacity: 0.55; cursor: default; }
+.fx-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.fx-btn.danger { color: #fff; background: #c5442d; border-color: #c5442d; }
+.fx-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.fx-link:hover { text-decoration: underline; border: 0; }
+
+/* 设置 */
+.fx-settings { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hairline); }
+.fx-settings summary { color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.fx-settings[open] summary { margin-bottom: 8px; color: var(--text); }
+
+@media (max-width: 720px) {
+  .fx-item { grid-template-columns: auto minmax(0, 1fr); }
+  .fx-item .fx-badges,
+  .fx-item .fx-state { grid-column: 2; justify-self: start; text-align: left; }
+}
+@media (prefers-reduced-motion: reduce) { .fx-box { animation: none; } }

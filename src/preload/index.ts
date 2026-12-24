@@ -8,6 +8,11 @@ import type {
   ChatMessage,
   ChatSendResult,
   ChatSummary,
+  FetchEvent,
+  FetchItem,
+  FetchSettings,
+  FetchStatus,
+  HistoryEntry,
   ImportResult,
   JcrImportResult,
   JcrStatus,
@@ -146,6 +151,24 @@ const api = {
   usageClear: (): Promise<boolean> => ipcRenderer.invoke('usage:clear'),
   /** 保存各模型的单价（元 / 百万 tokens），整份替换 */
   usageSavePrices: (prices: UsagePrices): Promise<UsagePrices> => ipcRenderer.invoke('usage:prices:save', prices),
+
+  /* ── 论文下载与导入 ── */
+  /** 「论文下载」系统找得到吗、它的别的任务在不在跑、现在是不是自动任务的时段 */
+  fetchStatus: (): Promise<FetchStatus> => ipcRenderer.invoke('fetch:status'),
+  fetchSaveSettings: (input: Partial<FetchSettings>): Promise<FetchSettings> => ipcRenderer.invoke('fetch:saveSettings', input),
+  /** 把用户粘贴的几行（DOI / 标题 / 链接）认成一篇篇论文，顺带查书架上有没有、以前下没下过 */
+  fetchResolve: (lines: string[]): Promise<FetchItem[]> => ipcRenderer.invoke('fetch:resolve', lines),
+  /** 下载系统最近下过的论文，以及各自是不是已经在书架上 */
+  fetchHistory: (days?: number): Promise<HistoryEntry[]> => ipcRenderer.invoke('fetch:history', days),
+  /** 开始下载并导入（一次一个任务）。进度经 onFetchEvent 推过来 */
+  fetchStart: (items: FetchItem[]): Promise<boolean> => ipcRenderer.invoke('fetch:start', items),
+  fetchCancel: (): Promise<boolean> => ipcRenderer.invoke('fetch:cancel'),
+  fetchImportPaths: (paths: string[]): Promise<ImportResult> => ipcRenderer.invoke('fetch:importPaths', paths),
+  onFetchEvent: (cb: (e: FetchEvent) => void): (() => void) => {
+    const listener = (_e: unknown, e: FetchEvent): void => cb(e)
+    ipcRenderer.on('fetch:event', listener as never)
+    return () => ipcRenderer.removeListener('fetch:event', listener as never)
+  },
 
   /* ── 与 AI 讨论论文 ── */
   listChats: (readingId: number): Promise<ChatSummary[]> => ipcRenderer.invoke('chat:list', readingId),

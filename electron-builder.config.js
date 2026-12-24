@@ -34,6 +34,8 @@ module.exports = {
     'package.json',
     // 识别模型（含来源与许可见 README）：ocr.ts 到 <应用目录>/resources/ocr 找
     'resources/ocr/**/*',
+    // 调用「论文下载」系统的桥接脚本（见 src/main/fetcher.ts）
+    'resources/paper-download/**/*',
     // 渲染层用到的 pdf.js、KaTeX 已经打进 out/renderer，不重复带；
     // @napi-rs/canvas 是 pdf.js 在 Node 里渲染才用的（浏览器里用不到），也不用带
     '!node_modules/pdfjs-dist{,/**/*}',

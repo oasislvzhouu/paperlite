@@ -286,6 +286,85 @@ export interface ChatSendResult {
   error?: string
 }
 
+/* ── 论文下载与导入 ── */
+
+/** 这篇论文归哪个库（对应「论文下载」系统的适配器）；其它出版社只能靠开放获取副本 */
+export type FetchDb = 'springer' | 'ieee' | 'sciencedirect' | 'other'
+
+/** 用户输入的一行（DOI / 标题 / 链接）识别出来的论文 */
+export interface FetchItem {
+  id: string
+  /** 用户输入的那一行 */
+  line: string
+  kind: 'doi' | 'url' | 'title'
+  doi: string | null
+  /** ScienceDirect 的 PII、IEEE 的文章号 */
+  ident: string | null
+  db: FetchDb
+  title: string | null
+  journal: string | null
+  year: string | null
+  /** OpenAlex 标成开放获取 */
+  oa: boolean
+  /** OpenAlex 报告有 arXiv 副本：先走公网，不必登录 VPN */
+  tryOaFirst: boolean
+  /** ready 可以下载；on_shelf 书架上已有；local 下载系统的目录里已有、直接导入；unresolved 认不出是哪篇 */
+  state: 'ready' | 'on_shelf' | 'local' | 'unresolved'
+  localPath: string | null
+  error: string | null
+}
+
+export interface FetchSettings {
+  /** 「论文下载」系统的目录（里面有 downloader.py、config.json） */
+  systemDir: string
+  /** 用来跑它的 Python；空串表示自动找 */
+  python: string
+}
+
+export interface FetchStatus {
+  ok: boolean
+  problems: string[]
+  systemDir: string
+  python: string
+  /** 「论文下载」系统的另一个任务正在跑（同一时间只能有一个 VPN 会话） */
+  busy: boolean
+  busyBy: string[]
+  /** 本窗口正跑着下载 */
+  running: boolean
+  /** 自动任务的时段（每天 04:00–07:30 的日报、周一 09:00 起的每周下载），这时登录会把它们挤掉线 */
+  scheduleWarning: string | null
+}
+
+export interface FetchEvent {
+  type: 'phase' | 'log' | 'item' | 'done' | 'fatal' | 'exit'
+  phase?: 'start' | 'oa' | 'vpn'
+  level?: string
+  msg?: string
+  /** type=item 时 */
+  id?: string
+  status?: 'ok' | 'no_pdf' | 'rate_limited' | 'unsupported' | 'error' | 'skipped'
+  title?: string
+  source?: string
+  path?: string | null
+  /** 下载成功并导入书架后的条目 id；书架上本来就有（内容重复）时为 null 且 duplicate=true */
+  readingId?: number | null
+  duplicate?: boolean
+  ok?: number
+  total?: number
+  stopped?: boolean
+}
+
+/** 「论文下载」系统 history.json 里的一条：以前（周任务、日报或别的途径）下载过的论文 */
+export interface HistoryEntry {
+  key: string
+  title: string
+  date: string
+  path: string
+  db: string
+  doi: string | null
+  inLibrary: boolean
+}
+
 /* ── 大模型用量统计 ── */
 
 /** 这次调用是干什么的 */

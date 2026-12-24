@@ -25,6 +25,10 @@
 - **用量统计**：书架顶栏的「用量统计」。每次调用大模型都记一笔——次数、输入 / 输出 / 缓存命中的 tokens
   （取接口自己报的数）、成败；按今天、近 7 天、近 30 天、全部汇总，有每天的趋势和按用途（段落翻译、
   标题翻译、简介、AI 讨论、公式识别……）、按模型的明细。填上单价后还能估算费用。数据只存在本机
+- **下载论文**：书架顶栏的「下载论文」。粘贴 DOI、标题或链接（一行一篇），认出是哪篇之后经学校 VPN 从
+  Springer / IEEE Xplore / ScienceDirect 下载全文并导入书架；有 arXiv 开放获取副本的先走公网。已经在书架上、
+  或者下载系统以前下过的，直接导入、不重复下载。每周自动下载、日报下载的论文也能在这里一键导入。
+  需要本机那套「论文下载」系统，见"论文下载"
 - 阅读进度记忆（双模式共用，重开自动定位）
 - 移出书架（本地文件放进回收目录，反悔时可以找回）
 
@@ -67,12 +71,31 @@
 |---|---|
 | PDF 里的 DOI、首页标题 | Crossref、OpenAlex（查出版信息） |
 | 期刊的 ISSN | LetPub（查分区、影响因子、收录情况） |
+| 下载论文时粘贴的 DOI、标题 | OpenAlex、Crossref（认出是哪篇、有没有开放获取副本） |
 | 期刊名 | EasyScholar（仅在配了它的密钥时） |
 | 论文标题 | 所配的模型（翻译中文标题） |
 | 摘要，没有摘要时是论文开头约 5000 字 | 所配的模型（写简介） |
 | 提问，以及论文的标题、摘要、各级小标题和正文（图表只带题注，参考文献不带，约 6 万字封顶） | 所选的模型（讨论） |
 
 没配模型时，出版信息照常查询，只是没有中文标题、简介和讨论。
+
+## 论文下载
+
+下载靠本机那套「论文下载」系统（`Desktop\论文下载\` 里的 `downloader.py`，Python + Playwright，登录学校 VPN 的
+网页代理去三家出版社取 PDF）。PaperLite 不重写它，只经一个桥接脚本（`resources/paper-download/pl_bridge.py`）
+调用它：VPN 账号密码从头到尾只在那个系统自己的 `config.json` 里，PaperLite 不保存、也读不到。
+
+- **怎么用**：顶栏「下载论文」→ 粘贴 DOI、标题或链接，一行一篇 →「识别」。每篇会标出来源（Springer / IEEE /
+  ScienceDirect / 其它）、是不是开放获取，以及：已在书架、下载目录里已有（直接导入）、还是需要下载。
+  勾选后点「下载并导入」。下到的文件落在 `论文下载\downloads\PaperLite\`，同样登记进它的 `history.json`。
+- **导入已下载的**：另一个页签列出下载系统最近 60 天下过的论文，按文件内容比对书架，没导入的勾选后一键导入。
+- **设置**：窗口底部的「下载设置」里填系统目录和 Python（默认是桌面的「论文下载」和 `C:\Python313\python.exe`，
+  找不到时可以改）。
+- **沿用它摸索出来的规矩**：一批论文只登录一次 VPN，逐篇下载，篇与篇之间隔 4–9 秒；它的另一个任务（周一的每周下载、
+  每天的日报）正在跑时不开始——同一个账号只能有一个会话；每天 04:00–07:30、周一 09:00–11:00 这两个自动任务的
+  时段里会提醒，要点两下才开始。ScienceDirect 的 PDF 时而被 Cloudflare 拦住，这时只能拿到摘要（有 arXiv 副本的
+  走 arXiv）；Wiley 等不支持。
+- 这项功能只对装了那套系统的这台机器有意义；没装时窗口里会说明缺什么。
 
 ## 扫描件文字识别
 
@@ -118,13 +141,15 @@ src/
 │                journal：按 ISSN 查 LetPub 的公开页面（排队限速、按期刊缓存）；letpub-parse：解析搜索页和详情页
 │                jcr-files / journal-merge / journal-import：解析导入的数据文件（JCR、分区表、CCF）、与 LetPub 的数据合并
 │                llm：段落翻译、公式识别、图表解释（Anthropic 兼容）；usage：大模型用量统计，每次调用记一行
+│                fetcher：论文下载与导入——认出 DOI / 标题 / 链接，经 resources/paper-download/pl_bridge.py
+│                  调用「论文下载」系统（fetch-parse：输入解析等纯逻辑）
 │                ai：OpenAI 兼容的大模型客户端（流式输出）；chat：讨论记录的存取与流式转发
 │                ai-settings：模型配置与密钥的读写（密钥只在主进程）；shelf：书架、分类、元数据的读写
 ├─ preload/     contextBridge 单一出口 window.paperlite
 ├─ renderer/    Vite + 原生 TS：书架 + pdf.js 阅读器（含 CJK cmaps 离线分发）
 │                shelf-view（卡片、分类栏、悬停简介卡、拖入导入）、chat-panel（与 AI 讨论的侧栏）、
 │                markdown（AI 回复的 Markdown 渲染，公式走 KaTeX）、ai-settings-view（模型设置窗口）、
-│                usage-view（用量统计窗口）
+│                usage-view（用量统计窗口）、fetch-view（下载论文窗口）
 └─ shared/      跨进程类型
 ```
 
@@ -157,7 +182,7 @@ npm run dist
 
 ## 数据位置
 
-`%APPDATA%/paperlite/`：`paperlite.db`（SQLite）、`library/`（PDF 文件，按 sha256 命名）、`thumbs/`（首页缩略图）、`ocr-models/`（自动下载的识别模型，如果 `resources/ocr/` 里没有）、`settings.json`（模型配置和密钥）、`trash/`（移出书架的 PDF 放在这里）。
+`%APPDATA%/paperlite/`：`paperlite.db`（SQLite）、`library/`（PDF 文件，按 sha256 命名）、`thumbs/`（首页缩略图）、`ocr-models/`（自动下载的识别模型，如果 `resources/ocr/` 里没有）、`settings.json`（模型配置和密钥、各模型单价、「论文下载」系统的目录和 Python）、`trash/`（移出书架的 PDF 放在这里）。
 
 `paperlite.db` 里按论文存的有：识别结果 `ocr_pages`（按 PDF 的 SHA-256 索引）、出版信息与简介 `paper_meta`、分类 `categories` / `reading_categories`、讨论记录 `chats` / `chat_messages`，以及高亮 `highlights`。移出书架时这些跟着删除；`ocr_pages` 和段落译文 `translations` 按内容索引，保留下来下次还能用。另外几张表不跟着论文删除：`journal_cache`（从 LetPub 查到的分区和指标，按 ISSN）、`journal_rows`（导入的数据文件）和 `llm_usage`（大模型用量，每次调用一行；在用量统计窗口里可以清空）。
 

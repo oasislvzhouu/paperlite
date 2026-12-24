@@ -23,6 +23,7 @@
           </div>
           <span class="spacer"></span>
           <button id="usage-btn" title="大模型调用的用量统计">用量统计</button>
+          <button id="fetch-btn" title="按 DOI、标题或链接下载论文（走学校 VPN）并导入">下载论文</button>
           <button id="ai-settings-btn" title="模型与论文信息查询的设置">模型设置</button>
           <button id="import-btn" class="primary">导入 PDF</button>
         </header>
@@ -60,6 +61,13 @@
           <h2 id="usage-title">用量统计</h2>
           <div id="usage-main"></div>
           <div id="usage-prices"></div>
+        </div>
+      </div>
+      <div id="fetch" hidden>
+        <div class="fx-box" role="dialog" aria-modal="true" aria-labelledby="fetch-title">
+          <button id="fetch-close" type="button" title="关闭">✕</button>
+          <h2 id="fetch-title">下载论文</h2>
+          <div id="fetch-body"></div>
         </div>
       </div>
 

@@ -4,6 +4,7 @@ import { initAiSettings } from './ai-settings-view'
 import { extractReaderParagraphs, initReaderEvents } from './reader'
 import { initReadPrefs } from './settings'
 import { initShelf, refreshShelf } from './shelf-view'
+import { initFetch } from './fetch-view'
 import { initUsage } from './usage-view'
 
 // worker 生命周期统一由 worker-mgr.ts 管理
@@ -94,6 +95,7 @@ function init(): void {
   })
   initAiSettings()
   initUsage()
+  initFetch()
   initShelf()
   initReaderEvents(() => void refreshShelf())
   initReadPrefs()

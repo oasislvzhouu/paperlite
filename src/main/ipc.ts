@@ -12,16 +12,18 @@ import { ocrDetectPages, ocrRecognize, ocrStatus } from './ocr'
 import { deleteReadingExtras, listShelf } from './shelf'
 import { registerUsageIpc } from './usage'
 import { explainImage, llmStatus, parsePageFormulas, recognizeFormula, translateParagraphs } from './llm'
+import { registerFetchIpc } from './fetcher'
 import type { ImportResult, OpenReadingResult, OcrProgress, OcrRecognizeResult, ReadingMeta, ShelfItem } from '../shared/types'
 
 export function registerIpc(): void {
-  // 分类、元数据、AI 讨论、模型设置与期刊指标的接口分散在各自的模块里
+  // 分类、元数据、AI 讨论、模型设置、期刊指标、论文下载的接口分散在各自的模块里
   registerLibraryIpc()
   registerMetaIpc()
   registerChatIpc()
   registerAiSettingsIpc()
   registerJournalIpc()
   registerUsageIpc()
+  registerFetchIpc()
 
   ipcMain.handle('library:list', (): ShelfItem[] => {
     const rows = listShelf().map((r) => (r.meta ? { ...r, meta: { ...r.meta, busy: aiBusy(r.id) } } : r))

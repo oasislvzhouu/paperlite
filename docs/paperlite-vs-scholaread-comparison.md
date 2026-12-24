@@ -837,3 +837,29 @@ adaptive fault diagnosis based on transf…`。
   都照旧。真实 DeepSeek 上发一次连接测试和一段翻译：记 2 次，输入 152、输出 16，厂商标成 DeepSeek。
 - 已知的限制：讨论中途点停止的那次拿不到用量（流在最后一个分片之前就断了），记为失败且用量为空；
   这一版之前的调用没有记录；单价要自己填。
+
+**第十七轮：论文下载与导入（2026-12-24，v0.5.0）**
+
+用户要求把 `paper-download` 这个 skill 集成进 PaperLite，让它自动完成下载和导入。skill 本身是一套现成的
+Python 系统（`Desktop\论文下载\downloader.py`）：Playwright 驱动系统 Edge 登录深信服 EasyConnect 的网页 VPN，
+走域名改写代理，Springer / ScienceDirect / IEEE 三个适配器，arXiv 兜底，`history.json` 去重。
+
+- 做法：不重写下载。加一个桥接脚本 `resources/paper-download/pl_bridge.py`，`import downloader` 之后在一个
+  浏览器会话里对每篇调它现成的 `download_one()`，篇间 `polite_sleep()`，标准输出一行一个 JSON 报进度；
+  有 arXiv 副本的先走公网（`oa_fallback_download(vpn=None)`），剩下的才进 VPN 阶段。主进程 `fetcher.ts`
+  负责认输入、查重、调度、导入；纯逻辑（输入解析、标题比对、时段判断）在 `fetch-parse.ts` 里。
+- 读它的源码定下来的几件事：`run_doi()` 每次都重启浏览器加登录（约 2 分钟），一批论文必须用 `download_one()`
+  复用会话；同一账号只有一个会话，别的任务在跑时不开始，每天 04:00–07:30、周一 09:00–11:00 提醒后要点两下；
+  `history.json` 的键不统一（IEEE 按文章号记、不带 DOI），所以查"以前下没下过"除了 DOI、文章号还要比标题。
+- 验证：
+  - 桩系统（`cmp/_dlstub/downloader.py`，不开浏览器不登 VPN）跑完整流程：7 行输入认出 4 篇可下载 + 3 行认不出
+    （其中一行是和上面重复的标题）；下载 4 篇导入 3 篇，被 Cloudflare 拦的那篇如实标"仅摘要"；再识别一遍，
+    已在书架 / 下载目录里已有的都认出来；"导入已下载的"按文件内容比对后导入 2 篇；中途停止做完手上那篇就停，
+    后面的标"已取消"，卡住不退时 20 秒后强行结束；另一个任务在跑时拒绝开始。
+  - 真实系统：登录学校 VPN、经代理到 IEEE Xplore 下载一篇文章号 6296526 的论文，42 秒完成，PDF 头尾完整，
+    那套系统的 `history.json` 里登记上了；导入后元数据、期刊分区照常补齐。再识别时这篇被认成"下载目录里已有"。
+  - `fetch-parse` 46 条断言。头两轮抓到一个真问题：IEEE 的链接实际是 `/abstract/document/<号>`，正则原先只认
+    `/abstract/<号>`。
+- 已知的限制：只对装了那套系统的机器有意义；Wiley 等本来就不支持的库照旧不支持；ScienceDirect 被拦时只有摘要；
+  "导入已下载的"只列最近 60 天；按标题认"以前下过"时，带副标题和不带副标题的算同一篇。
+- 没做：日报选文的自动导入（现在是打开页签勾选后一键导入）。
