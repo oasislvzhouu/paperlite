@@ -796,8 +796,8 @@ adaptive fault diagnosis based on transf…`。
 查出并修了一个问题：拖放中途取消时 Chromium 不发 `dragleave`（页面只收到一个 `dragenter` 和一个 `dragover`），
 "松开导入"的遮罩会一直挂着。鼠标不动时 Chromium 也不发 `dragover`（4 秒里 0 个），所以不能用超时；现在改成
 一收到 `mousemove` 就收起遮罩（拖放进行中页面收不到 `mousemove`），`dragover` 时也把遮罩显示出来（取消之后在同一个
-位置再拖入时 Chromium 不再发 `dragenter`），拖放开始时顺手收起悬停的简介卡。还没验证的是真机上从资源管理器拖进
-窗口这一步，以及按 Esc 取消后的实际表现。
+位置再拖入时 Chromium 不再发 `dragenter`），拖放开始时顺手收起悬停的简介卡。真机上从资源管理器拖进窗口这一步，
+用户在 2026-12-24 自己验证过，没有问题；按 Esc 取消后遮罩的表现没有单独确认。
 
 **第十五轮：一次导入 10 篇后界面卡住（2026-12-18，v0.3.2）**
 
