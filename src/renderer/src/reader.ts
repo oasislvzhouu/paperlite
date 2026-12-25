@@ -22,6 +22,7 @@ import { applySettings, getSettings, updateSettings } from './settings'
 import { initCitationEvents, linkCitations } from './citations'
 import { initNotesPanel } from './notes-panel'
 import { initMediaTools } from './media-tools'
+import { initRefsPanel, refsReadingChanged } from './refs-panel'
 
 type Mode = 'reflow' | 'original'
 
@@ -126,13 +127,17 @@ function loadReadSecs(id: number): number {
   const v = Number(localStorage.getItem(readTimeKey(id)) ?? '0')
   return Number.isFinite(v) ? v : 0
 }
-/** 把本次会话时长结算进 localStorage */
-function flushReadTime(): void {
+/** 把本次会话时长结算进 localStorage，同时记一笔到数据库的阅读记录（阅读统计用）。
+ *  restart=true：还在读，接着从此刻重新计时（定时结算时用） */
+function flushReadTime(restart = false): void {
   if (readingId > 0 && sessionStart > 0) {
     const add = Math.max(0, Math.round((Date.now() - sessionStart) / 1000))
-    localStorage.setItem(readTimeKey(readingId), String(loadReadSecs(readingId) + add))
+    if (add >= 1) {
+      localStorage.setItem(readTimeKey(readingId), String(loadReadSecs(readingId) + add))
+      void window.paperlite.logReadTime(readingId, add).catch(() => {})
+    }
   }
-  sessionStart = 0
+  sessionStart = restart ? Date.now() : 0
 }
 function fmtDuration(sec: number): string {
   if (sec < 60) return `${sec} 秒`
@@ -196,7 +201,7 @@ function escapeHtml(s: string): string {
   )
 }
 
-export async function openReader(id: number): Promise<void> {
+export async function openReader(id: number, opts?: { page?: number }): Promise<void> {
   const info = await window.paperlite.openReading(id)
   if (!info) return
   flushReadTime() // 切换文献：先结算上一篇的阅读时长
@@ -236,7 +241,7 @@ export async function openReader(id: number): Promise<void> {
   } catch {
     pdfMeta = {}
   }
-  pageNum = clamp(info.lastPage || 1, 1, doc.numPages)
+  pageNum = clamp(opts?.page ?? (info.lastPage || 1), 1, doc.numPages)
   zoom = 1
   pageCanvasCache.clear()
   formulaPageCanvas.clear()
@@ -293,6 +298,8 @@ export async function openReader(id: number): Promise<void> {
     }
   }
   applyMode()
+  // 换了一篇：参考文献面板清掉上一篇的内容（面板开着就用新块的重新算）
+  refsReadingChanged()
   if (mode === 'reflow') {
     renderReflow()
     void attachVectorFigures()
@@ -408,6 +415,28 @@ function showChip(msg: string): void {
     chip.classList.add('done')
     window.setTimeout(() => (chip.hidden = true), 450)
   }, 1600)
+}
+
+/** 把高亮和笔记写成 PDF 批注，另存一份（点笔记侧栏的「导出 PDF」） */
+async function exportAnnotated(): Promise<void> {
+  if (!currentInfo) return
+  if (!blocks || blocks.length === 0) {
+    showChip('这篇没有可用的排版信息（原版模式），没法把高亮写回 PDF')
+    return
+  }
+  const meta = blocks.map((b) => ({ page: b.page, cross: b.cross ?? null }))
+  showChip('正在把高亮写进 PDF…')
+  try {
+    const res = await window.paperlite.exportAnnotatedPdf(currentInfo.id, meta)
+    if (res.canceled) {
+      showChip('已取消导出')
+      return
+    }
+    if (!res.ok) showChip(res.error ?? '导出失败')
+    else showChip(`已导出：写入 ${res.written} 条高亮${res.skipped > 0 ? `，${res.skipped} 条没在原文里对上` : ''}`)
+  } catch (err) {
+    showChip(`导出失败：${err instanceof Error ? err.message : String(err)}`)
+  }
 }
 
 function renderInfoPop(): void {
@@ -2181,6 +2210,32 @@ function paragraphIndexes(): Array<{ bi: number; text: string }> {
 /** 与 openReader 同一条提取管线（MuPDF 行分组 + 表格内文字抑制），返回
  *  可翻译段落原文。后台预翻译必须走这里：缓存键是段落原文，换一条提取
  *  管线（如 pdf.js 文本层）分段不同，预翻译的译文在阅读器里全对不上。 */
+/** 只把一篇论文的排版块提取出来（不开阅读器）。合并重复文献时用来给高亮重新对位。
+ *  和 openReader 里的提取走同一条管线，块序号、块的 html/text 都对得上 */
+export async function extractBlocksForReading(id: number): Promise<ReflowBlock[] | null> {
+  try {
+    const res = await fetch(window.paperlite.pdfUrl(id))
+    const buf = new Uint8Array(await res.arrayBuffer())
+    const mupdfMod = await loadMupdf()
+    const mupdfDoc = mupdfMod.Document.openDocument(buf, 'application/pdf')
+    try {
+      const pages: MupdfPageLike[] = []
+      for (let p = 0; p < mupdfDoc.countPages(); p++) pages.push(mupdfDoc.loadPage(p) as unknown as MupdfPageLike)
+      const out = await extractReflowBlocksMupdf(pages, { readingId: id })
+      return out && out.length > 0 ? out : null
+    } finally {
+      try {
+        mupdfDoc.destroy?.()
+      } catch {
+        /* 有的版本没有 destroy */
+      }
+    }
+  } catch (err) {
+    console.warn('[paperlite] 提取块失败（合并用）', err)
+    return null
+  }
+}
+
 export async function extractReaderParagraphs(id: number): Promise<string[]> {
   const res = await fetch(window.paperlite.pdfUrl(id))
   const buf = new Uint8Array(await res.arrayBuffer())
@@ -2498,6 +2553,24 @@ export function initReaderEvents(refreshShelf: () => void): void {
   initCitationEvents()
   initNotesPanel()
   initMediaTools()
+  initRefsPanel({
+    getReadingId: () => readingId,
+    getBlocks: () => blocks,
+    openReading: (id) => void openReader(id)
+  })
+  $('#export-annot')?.addEventListener('click', () => void exportAnnotated())
+  // 阅读时长：每分钟结算一次（存 localStorage + 记进数据库的阅读统计）；窗口看不见的时候不计时
+  window.setInterval(() => {
+    if (sessionStart > 0 && !document.hidden) flushReadTime(true)
+  }, 60_000)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      // 切走/最小化：把这一段结算掉，暂停计时
+      if (sessionStart > 0) flushReadTime()
+    } else if (readingId > 0 && sessionStart === 0 && !$('#reader').hidden) {
+      sessionStart = Date.now()
+    }
+  })
   $('#back-btn').addEventListener('click', () => {
     closeReader()
     refreshShelf()

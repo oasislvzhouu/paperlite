@@ -911,3 +911,77 @@ Zotero 是 AGPL，只借设计，代码没有抄一行过来。
   （PaperLite 自己查 LetPub）；没有 PDF 的条目进不来；搬完后的第一次启动，预翻译会把这一百多篇都过一遍。
 - 没做（后续）：标签的面板和编辑、元数据编辑、排序筛选、查重合并、全文检索、高亮写回 PDF、阅读统计、
   在 Word 里插引文。
+
+---
+
+**第十九轮：文献管理六项（2026-12-25，v0.7.0）**
+
+用户："第 6 项不做，把前 5 项做了"——在 Word 里插引文不做，其余五项全部做，外加把"标签、编辑信息、排序筛选"
+这块管理基础补齐。结构升级到第 3 版（`edited` 列、`reading_log`、`page_text`、`ft_meta`、`page_fts` 表）。
+
+- **① 管理基础**
+  - 元数据编辑：`meta:saveEdit` 只提交改动过的字段，字段名记进 `paper_meta.edited`（JSON 数组）。联网查询和
+    「重新获取论文信息」用 `keepEdited` 把改过的字段滤掉，`fillMissing` 也不碰它们；字段旁的「已改 ✕」解锁。
+    顺带修了原有的一处隐患：「重新获取论文信息」原来先清空再查，查不到/断网时旧信息就没了——现在失败时把
+    清掉的字段恢复回来，只提示"重新获取没查到，保留了原来的信息"。
+  - 标签：`tag:list/add/remove/addToReadings/rename/delete`；侧栏标签栏（点筛选、右键重命名/删除），卡片菜单
+    「标签…」选择器（当前标签可去掉、输入添加、已有标签一点就加），多选操作条「加标签…」。
+  - 排序（最近阅读/最近添加/标题/年份/期刊，`localeCompare('zh-Hans-CN')`）与阅读状态筛选（未读/在读/读完）。
+- **② 查重与合并**（`dup-core.ts` 纯规则 + `duplicates.ts` + `dups-view.ts`）
+  - 分组规则：DOI 规范化后相同；规范化标题相同且 ≥ 12 字符；或标题相似度（西文按词重合、中文按两字 Dice）≥ 0.9
+    且第一作者相同、年份差 ≤ 1。并查集，按第一作者 / 标题前 10 字分桶避免 O(n²)。
+  - 合并建议保留：笔记多 → 读过的 → 出版信息查到的 → 文件大的 → 最早加入的。
+  - 高亮重新对位在渲染进程做：`extractBlocksForReading`（和阅读器同一条提取管线）取保留那篇的块，
+    `locateText` 先找原样文字，再去空白转小写后找并映射回偏移；对不上的留在回收站的原篇里，如实报数。
+  - 主进程事务合并：高亮挪过去，讨论、分类、标签并过去，`reading_log` 同一天相加，`zotero_items` 挪过去，
+    空着的元数据字段从被合并那篇补（保留那篇 `edited` 的字段不动）；原篇 `deleted_at` 进回收站。
+- **③ 全文检索**（`ft-core.ts` 纯分词 + `fulltext.ts` + `ft-worker.ts` + `fulltext-view.ts`）
+  - worker 线程逐页 `toStructuredText('preserve-whitespace').asText()`；`page_fts` 是 FTS5（better-sqlite3 编译带
+    `SQLITE_ENABLE_FTS5`，已在 test:schema 里验证可用）。分词：中文按相邻两字（重叠二元组）做短语查询，西文按词
+    前缀匹配；单个汉字走 LIKE 兜底。启动 4 秒后把没索引的论文一篇篇补，导入新论文立刻排队。
+  - 界面：顶栏「全文检索」窗口，结果按论文分组、命中处高亮、点一条 `openReader(id, {page})` 跳到那一页。
+  - 已知：扫描件按 PDF 自带的文字层建索引（隐形 OCR 层是错的，搜不到那段真正的文字）；索引不随译文变化。
+- **④ 阅读统计**（`stats.ts` + `stats-view.ts`）
+  - `reading_log(day, reading_id, seconds)`；阅读器 `flushReadTime` 每分钟结算一次（存 localStorage 的同时
+    `readlog:add`）；窗口不可见时暂停计时（visibilitychange 结算后清零，回来重新开始）。
+  - 统计窗口：近 7 天 / 近 30 天 / 全部，总时长、阅读天数、日均、篇数、每日柱状图、"全部"只画最近 60 天、
+    读得最多的 10 篇（点开那篇）。
+  - Zotero 迁移：修正了 Chartero 的存储结构——20 条 pages 记录都挂在一条"阅读历史记录"条目（computerProgram）下面，
+    每条开头的 key 是**附件 key**（要去 `itemAttachments` 查父条目；readingTime 记录的 key 是条目 key，不用）。
+    按时间戳（unix 秒）按本地日期数秒，导入那篇时把阅读时长记进 `reading_log`。实测搬来 1492 秒 / 3 天。
+- **⑤ 高亮写回 PDF**（`annot.ts`，阅读器笔记侧栏「导出 PDF」）
+  - 先探了 MuPDF 1.28.1 的接口：`page.search(needle, {})` 返回 `Quad[][]`；`createAnnotation('Highlight')` +
+    `addQuadPoint`；`getRect()` 对高亮批注会抛错（不用它）；`saveToBuffer({})` 只认空对象（传 garbage/deflate 报
+    "Unused pdf arguments"），返回 MuPDF 的 Buffer 要 `.asUint8Array()`。这些都在独立脚本里实测过。
+  - 实现：阅读器把"块序号 → 页码 + 是否跨页"传给主进程；主进程按高亮文字在该页搜（整段找不到就退而搜前 5 个词
+    / 前 48 字 / 前 3 个词），建 Highlight 批注（颜色按高亮色、透明度 0.55、作者 PaperLite、笔记写进内容、创建时间
+    用高亮的时间），另存（`targetPath` 参数只给测试用，界面走保存对话框）；`written/skipped` 如实返回。
+  - 实测：vi 测试里导出后用 MuPDF 读回——第 1 页 1 条 Highlight，作者 PaperLite、内容为笔记、quad 1 个、颜色
+    [1,0.83,0]、透明度 0.55。
+- **⑥ 参考文献面板**（`refs-core.ts` + `refs.ts` + `refs-panel.ts`）
+  - 文后参考文献从排版块的 `role === 'ref-entry'` 解析：编号、DOI（`10.xxxx/…` 去尾部标点）、题名（先引号里，
+    其次 `[J]/[C]/[D]` 标识前一段）；`refs:match` 在主进程和书架比对（DOI 规范化相同；或规范化题名相同/相似度
+    ≥ 0.9）。已在书架的显示"已在书架 · 打开"（在阅读器里直接切过去），否则"下载全文"。
+  - 页脚「下载不在书架的 N 篇」或单条「下载全文」→ 往 `pl:fetch-lines` 发 DOI / 题名 → 下载窗口预填并自动识别
+    （`openFetchWith`）。「引用它的论文」：OpenAlex `works/doi:<doi>` 取 id → `works?filter=cites:<id>&sort=
+    publication_date:desc&per-page=40`，标出已在书架的；没 DOI 提示查不了。
+- 验证（隔离实例，真实 PDF）：
+  - 元数据编辑：界面改中文标题 + 卷 → 只这两个进 `edited`；`refreshMeta` 查不到 → 旧信息保留、改过的还在；
+    解锁后再查，卷仍保留（失败恢复）而 `edited` 已去掉卷。标签增删改名、标签筛选、三种排序（中文标题
+    按 pinyin 与拉丁字母分组）、阅读状态筛选、空态文案都走了一遍。
+  - 统计：记 155 秒 → 7 天视图 155 秒、今天 155、1 篇；窗口显示 "3 分钟 / 1 天 / 5 秒 / 1 篇"、30 根柱、1 行榜单。
+  - 全文：2 篇测试 PDF 后台索引完成（indexed 2/2）；`ftSearch('left column')` 两个命中页、snippet 前后各 40/90 字、
+    marks 是两段词的位置；`hy` 前缀命中第 3 页（`hy-` 断词）；窗口输入 `column` 出 3 条命中，点一条打开阅读器到第 1 页。
+  - 查重合并：两篇不同文件设同一 DOI → 一组、建议保留笔记多的那篇；合并后：搬过去 1 条高亮（移动到 bi3、
+    偏移 0–28，DOM 里那段文字正是所划的 "Right column line one alpha."）、1 条对不上留在回收站原篇、讨论 1 条、
+    标签/分类并过来、pages 从被合并那篇补上、阅读记录 +300 秒、原篇进回收站；窗口提示行和下次查重（没有重复了）。
+  - 参考文献：真实 IEEE 论文解析出 58 条（44 条带 DOI 或题名可下载）、1 条都不在书架（隔离库只有测试论文）；
+    点「下载全文」→ 下载窗口打开、第一行填入该条题名、开始识别；`citingRefs(1)` 拿到 OpenAlex 被引 30 篇。
+    修正了编号重复显示（原文已带 `[1]` 就不再补编号）。
+  - 中文全文：从 Zotero 导入一篇中文论文，`ftSearch('故障')` 8 处、`'故障诊断'` 2 处（全角字串也能命中）。
+  - Chartero 历史：导入带记录的条目 → `historySeconds 1492 / historyDays 3`，全部时间从 321 → 1813 秒，
+    榜单出现那篇的 1492 秒；"全部"视图 byDay 截到 60 天（数据在 2025 年，总时长仍算）。
+- 经验：又踩了一次"用 node -e 拼接字符串改源码"的坑（bash 双引号里 `\n` 被吃掉，三个文件被压成一行带逗号），
+  改用 Write 整份重写；项目规矩"改源码只用 Edit/Write"继续有效。纯函数抽到 `*-core.ts`（不依赖 Electron）才能
+  在 Node 里直接测。
+- 没做：Word 里插引文（用户明确不做）；全文检索不索引扫描件的 OCR 结果；高亮写回只支持排版模式。

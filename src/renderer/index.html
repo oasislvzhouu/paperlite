@@ -22,6 +22,9 @@
             <input id="search" type="search" placeholder="搜索标题、期刊、作者、关键词或标签" autocomplete="off" />
           </div>
           <span class="spacer"></span>
+          <button id="read-stats-btn" title="阅读统计：每天读了多少、读得最多的论文">阅读统计</button>
+          <button id="ft-btn" title="在全部论文的正文里搜索">全文检索</button>
+          <button id="dups-btn" title="找出重复的论文并合并">查重</button>
           <button id="usage-btn" title="大模型调用的用量统计">用量统计</button>
           <button id="fetch-btn" title="按 DOI、标题或链接下载论文（走学校 VPN）并导入">下载论文</button>
           <button id="ai-settings-btn" title="模型与论文信息查询的设置">模型设置</button>
@@ -35,12 +38,28 @@
             <div id="cat-list"></div>
             <button id="cat-add" class="nav-add" type="button">新建分类</button>
             <div class="nav-sep"></div>
+            <div class="nav-title">标签</div>
+            <div id="tag-list" class="nav-tags"></div>
+            <div class="nav-sep"></div>
             <button id="cat-trash" class="nav-item" type="button" title="移出书架的论文在这里保留 30 天，之后清除"><span class="nav-name">回收站</span><span class="count">0</span></button>
           </nav>
           <main id="shelf-main">
             <div id="shelf-head">
               <h1 id="shelf-title">全部论文</h1><span id="shelf-sub"></span>
               <span class="spacer"></span>
+              <select id="sort" class="sh-select" title="排序方式">
+                <option value="recent">最近阅读</option>
+                <option value="added">最近添加</option>
+                <option value="title">按标题</option>
+                <option value="year">按年份</option>
+                <option value="journal">按期刊</option>
+              </select>
+              <select id="read-filter" class="sh-select" title="按阅读状态筛选">
+                <option value="all">全部状态</option>
+                <option value="unread">未读</option>
+                <option value="reading">在读</option>
+                <option value="done">读完</option>
+              </select>
               <button id="trash-empty" class="head-btn" type="button" title="彻底删掉回收站里的全部论文" hidden>清空回收站</button>
               <button id="select-btn" class="head-btn" type="button" title="选几篇，一起复制参考文献、加进分类或移出书架">选择</button>
             </div>
@@ -57,6 +76,7 @@
           <button type="button" data-act="cite" title="按 GB/T 7714-2015 顺序编码制，带 [1] [2] 编号">复制参考文献表</button>
           <button type="button" data-act="bibtex" title="每篇一条，引用键不重复">复制 BibTeX</button>
           <button type="button" data-act="category">加入分类…</button>
+          <button type="button" data-act="tag">加标签…</button>
           <button type="button" data-act="trash" class="danger">移出书架</button>
           <span class="sel-sep"></span>
           <button type="button" data-act="select-all">全选</button>
@@ -121,6 +141,7 @@
             <button id="font-dec" title="缩小字号">字−</button>
             <button id="font-inc" title="放大字号">字＋</button>
             <button id="notes-btn" title="笔记与高亮侧栏"><span>笔</span><i id="notes-count" class="badge">0</i></button>
+            <button id="refs-btn" title="参考文献与引用：文后的参考文献、引用这篇的论文，不在书架的可以一键下载"><span>参</span></button>
             <button id="chat-btn" class="chat-btn" title="与 AI 讨论这篇论文"><span>讨论</span></button>
             <button id="info-btn" title="论文信息（进度 / 阅读时长 / 导出引用）">ⓘ</button>
             <button id="settings-btn" title="阅读设置（主题 / 字体 / 行高 / 译文样式）">Aa</button>
@@ -232,6 +253,7 @@
         <aside id="notes-panel" hidden>
           <div class="notes-head">
             <span>笔记与高亮</span>
+            <button id="export-annot" title="把高亮和笔记写成 PDF 批注，另存一份">导出 PDF</button>
             <button id="notes-close" title="收起侧栏">✕</button>
           </div>
           <div class="notes-tabs">
@@ -246,6 +268,19 @@
             <button data-color="blue" title="蓝色"><span class="note-dot c-blue"></span></button>
           </div>
           <div id="notes-list"></div>
+        </aside>
+        <!-- 参考文献与引用侧栏 -->
+        <aside id="refs-panel" hidden aria-label="参考文献与引用">
+          <div class="notes-head">
+            <span>参考文献与引用</span>
+            <button id="refs-close" title="收起侧栏">✕</button>
+          </div>
+          <div class="rfs-tabs">
+            <button type="button" data-tab="refs" class="on">参考文献 <i id="rfs-refs-n">0</i></button>
+            <button type="button" data-tab="citing">引用它的论文 <i id="rfs-citing-n"></i></button>
+          </div>
+          <div id="rfs-list"></div>
+          <div class="rfs-foot" id="rfs-foot"></div>
         </aside>
         <aside id="chat-panel" hidden aria-label="与 AI 讨论这篇论文">
           <header class="chat-head">

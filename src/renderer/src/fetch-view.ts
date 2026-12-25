@@ -419,6 +419,31 @@ export async function openFetch(): Promise<void> {
   else void refreshStatus()
 }
 
+/** 打开下载窗口，把这几行（DOI / 标题）填进去并立刻识别一遍。参考文献面板的"一键取全文"用 */
+export async function openFetchWith(lines: string[]): Promise<void> {
+  if (!$('#fetch-body').firstChild) build()
+  const clean = [...new Set(lines.map((l) => l.trim()).filter(Boolean))]
+  if (clean.length === 0) return
+  tab = 'new'
+  renderTabs()
+  const ta = $('#fetch-input') as HTMLTextAreaElement
+  ta.value = clean.join('\n')
+  items = []
+  checked = new Set()
+  started.clear()
+  run.clear()
+  summary = null
+  warned = false
+  phase = null
+  logs = []
+  note = ''
+  $('#fetch').hidden = false
+  renderItems()
+  renderRun()
+  void refreshStatus()
+  await resolve()
+}
+
 function close(): void {
   $('#fetch').hidden = true
 }
@@ -491,6 +516,11 @@ export function initFetch(): void {
     }
   })
   window.paperlite.onFetchEvent(onEvent)
+  // 参考文献面板点了"下载全文"：把这几个 DOI / 标题填进去并自动识别
+  window.addEventListener('pl:fetch-lines', (e) => {
+    const lines = (e as CustomEvent<string[]>).detail
+    if (Array.isArray(lines) && lines.length > 0) void openFetchWith(lines)
+  })
 }
 
 const pickedCount = (): number => (history ?? []).filter((x) => !x.inLibrary && historyChecked.has(x.path)).length

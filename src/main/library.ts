@@ -7,15 +7,22 @@ import { getDb, isTrashed, libraryDir, resolveReadingById, thumbPath } from './d
 import {
   addCategory,
   addReadingCategories,
+  addReadingTags,
   deleteCategory,
   deleteReadingExtras,
+  deleteTag,
   listCategories,
+  listTags,
   listTrash,
+  removeReadingTag,
+  renameTag,
+  saveMetaEdit,
   setReadingCategories,
   updateCategory
 } from './shelf'
 import { afterImport } from './meta'
-import type { Category, ImportResult, ReadingMeta } from '../shared/types'
+import { queueIndex } from './fulltext'
+import type { Category, ImportResult, MetaEdit, PaperMeta, ReadingMeta, TagCount } from '../shared/types'
 
 const isPdf = (name: string): boolean => /\.pdf$/i.test(name)
 
@@ -104,6 +111,7 @@ export async function importPdfFiles(paths: string[], opts: ImportOptions = {}):
     }
   }
   if (imported.length > 0 && !opts.noLookup) afterImport(imported.map((r) => r.id))
+  if (imported.length > 0) queueIndex(imported.map((r) => r.id))
   const changed = imported.length > 0 || restored.length > 0
   if (!opts.quiet && (changed || duplicates.length > 0 || invalid.length > 0)) libraryChanged()
   return { imported, duplicates, invalid, restored }
@@ -244,5 +252,46 @@ export function registerLibraryIpc(): void {
     for (const r of readingIds) addReadingCategories(r, ids)
     categoriesChanged()
     return true
+  })
+
+  /* ── 标签 ── */
+  ipcMain.handle('tag:list', (): TagCount[] => listTags())
+  ipcMain.handle('tag:add', (_e, readingId: number, tag: string): number => {
+    const n = addReadingTags(readingId, [{ tag, kind: 0 }])
+    categoriesChanged()
+    return n
+  })
+  ipcMain.handle('tag:remove', (_e, readingId: number, tag: string): number => {
+    const n = removeReadingTag(readingId, tag)
+    categoriesChanged()
+    return n
+  })
+  // 多选时给几篇一起打一个标签，返回新加上的次数
+  ipcMain.handle('tag:addToReadings', (_e, readingIds: number[], tag: string): number => {
+    let n = 0
+    for (const r of readingIds) n += addReadingTags(r, [{ tag, kind: 0 }])
+    categoriesChanged()
+    return n
+  })
+  ipcMain.handle('tag:rename', (_e, oldName: string, newName: string): { ok: boolean; count?: number; error?: string } => {
+    try {
+      const count = renameTag(oldName, newName)
+      categoriesChanged()
+      return { ok: true, count }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
+  ipcMain.handle('tag:delete', (_e, name: string): number => {
+    const n = deleteTag(name)
+    categoriesChanged()
+    return n
+  })
+
+  /* ── 手动编辑论文信息 ── */
+  ipcMain.handle('meta:saveEdit', (_e, readingId: number, edits: MetaEdit): PaperMeta | null => {
+    const meta = saveMetaEdit(readingId, edits)
+    libraryChanged()
+    return meta
   })
 }

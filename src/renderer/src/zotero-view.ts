@@ -297,6 +297,7 @@ function runParts(): Node[] {
   if (opts.collections) li(`分类：新建了 ${r.categories} 个`)
   if (opts.tags) li(`标签：写入 ${r.tags} 个`)
   if (opts.progress) li(`阅读进度：带过来了 ${r.progress} 篇`)
+  if (r.historySeconds > 0) li(`Zotero 里 Chartero 插件记的阅读历史：带过来了 ${Math.round(r.historySeconds / 60)} 分钟（${r.historyDays} 天）`)
   if (r.noPdf.length > 0)
     li(`${r.noPdf.length} 个条目没有 PDF，没有导入：${r.noPdf.slice(0, 5).join('、')}${r.noPdf.length > 5 ? ' 等' : ''}`, true)
   const parts: Node[] = [

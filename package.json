@@ -1,6 +1,6 @@
 {
   "name": "paperlite",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "PaperLite — 轻量文献阅读器：排版阅读、扫描件识别、论文信息与 AI 讨论（Electron + pdf.js + MuPDF）",
   "main": "out/main/index.js",
   "license": "MIT",
@@ -14,6 +14,7 @@
     "test:reflow": "node scripts/test-reflow.mjs",
     "test:cite": "node --no-warnings scripts/test-cite.mjs",
     "test:schema": "node --no-warnings scripts/test-schema.mjs",
+    "test:manage": "node --no-warnings scripts/test-manage.mjs",
     "fixtures": "python scripts/make_test_pdf.py"
   },
   "dependencies": {

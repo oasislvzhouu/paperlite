@@ -3,6 +3,7 @@ import type { MenuItemConstructorOptions } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { backupDatabase, initDb, lastBackupAt, resolveReadingById, thumbPath } from './db'
+import { startFulltextJobs } from './fulltext'
 import { purgeExpiredTrash } from './library'
 import { registerIpc } from './ipc'
 import { startMetaJobs } from './meta'
@@ -154,6 +155,8 @@ app.whenReady().then(() => {
   // 启动后在后台补查论文信息、生成标题翻译和简介（冒烟模式不做，免得白发请求）
   if (!process.argv.includes('--smoke')) {
     startMetaJobs()
+    // 后台给还没建全文索引的论文建索引（取字在 worker 里做，不卡界面）
+    startFulltextJobs()
     if (recovered) {
       void dialog.showMessageBox({ type: 'warning', title: '书架已从备份恢复', message: recovered, buttons: ['确定'] })
     }

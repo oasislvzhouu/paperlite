@@ -1,12 +1,17 @@
 import './worker-mgr'
 import './style.css'
+import './windows.css'
 import { initAiSettings } from './ai-settings-view'
+import { initMetaEdit } from './meta-edit'
 import { extractReaderParagraphs, initReaderEvents } from './reader'
 import { initReadPrefs } from './settings'
 import { initShelf, refreshShelf } from './shelf-view'
 import { initFetch } from './fetch-view'
 import { initUsage } from './usage-view'
 import { initZotero } from './zotero-view'
+import { initReadingStats } from './stats-view'
+import { initFulltext } from './fulltext-view'
+import { initDuplicates } from './dups-view'
 
 // worker 生命周期统一由 worker-mgr.ts 管理
 
@@ -98,7 +103,11 @@ function init(): void {
     for (const id of (e as CustomEvent<number[]>).detail) void queuePrefetch(id)
   })
   initAiSettings()
+  initMetaEdit()
   initUsage()
+  initReadingStats()
+  initFulltext()
+  initDuplicates()
   initFetch()
   initZotero()
   initShelf()

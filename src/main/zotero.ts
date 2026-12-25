@@ -18,10 +18,14 @@ import { importOnePdf, libraryChanged } from './library'
 import { afterImport, afterImportWithMeta } from './meta'
 import { issnKeys } from './journal'
 import { addReadingCategories, addReadingTags, ensureCategory, getMeta, updateMeta, type MetaPatch } from './shelf'
+import { addReadSeconds, localDay } from './stats'
+import { queueIndex } from './fulltext'
 import type { PubType, ZoteroEntry, ZoteroImportResult, ZoteroProgress, ZoteroScan } from '../shared/types'
 
 /** 反斜杠。路径和配置文件里经常要用，写成字符免得在转义里绕晕 */
 const BS = String.fromCharCode(92)
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyRec = Record<string, any>
 const CJK = /[\u3400-\u9fff\uf900-\ufaff]/
 const now = (): string => new Date().toISOString()
 
@@ -60,6 +64,8 @@ export interface ZItem {
   pdfs: ZPdf[]
   /** 最后读到的那一页（从 1 起算）；没读过是 null */
   lastPage: number | null
+  /** Chartero 插件记的阅读历史：每天读了多少秒（从那些笔记里的时间戳还原出来的） */
+  readLog: Array<{ day: string; seconds: number }>
 }
 
 export interface ZoteroData {
@@ -185,6 +191,43 @@ function metaOf(it: ZItem): MetaPatch {
   }
 }
 
+/** Chartero 插件存的阅读统计笔记：{"pages":{"0":{"p":{"1745453536":1,"1745453537":1,…}}}} 是每一页上
+ *  每一秒对应一个时间戳（键是 unix 秒），按本地日期数一遍就是那几天各读了多少秒；
+ *  另一种 {"readingTime":{"page":…,"data":{…}}} 是汇总快照（不算，会重复）。不是这类笔记返回 null */
+function charteroNote(note: string): { key: string | null; days: Array<{ day: string; seconds: number }> } | null {
+  if (!note.includes('chartero#') && !/\{"(readingTime|pages)"/.test(note)) return null
+  const head = note.replace(/<[^>]+>/g, ' ').trim()
+  const km = /^(?:chartero#)?([A-Z0-9]{8})\b/.exec(head)
+  const key = km?.[1] ?? null
+  const a = note.indexOf('{')
+  const b = note.lastIndexOf('}')
+  const days = new Map<string, number>()
+  if (a >= 0 && b > a) {
+    let j: AnyRec | null = null
+    try {
+      j = JSON.parse(note.slice(a, b + 1)) as AnyRec
+    } catch {
+      j = null
+    }
+    const pages = j?.pages
+    if (pages && typeof pages === 'object') {
+      for (const pv of Object.values(pages as Record<string, AnyRec>)) {
+        const p = pv?.p
+        if (!p || typeof p !== 'object') continue
+        for (const [ts, cnt] of Object.entries(p as Record<string, unknown>)) {
+          const n = Number(ts)
+          if (!Number.isFinite(n)) continue
+          const d = new Date(n * 1000)
+          if (Number.isNaN(d.getTime()) || d.getFullYear() < 2000) continue
+          const day = localDay(d)
+          days.set(day, (days.get(day) ?? 0) + (Number(cnt) || 1))
+        }
+      }
+    }
+  }
+  return { key, days: [...days].map(([day, seconds]) => ({ day, seconds })) }
+}
+
 /** Zotero 的数据目录：配置里改过就用改过的，否则是用户目录下的 Zotero */
 export function findZoteroDataDir(): string | null {
   const has = (dir: string): string | null => (existsSync(join(dir, 'zotero.sqlite')) ? dir : null)
@@ -248,7 +291,7 @@ function readAll(z: Database.Database, dataDir: string): ZoteroData {
   const items = new Map<number, ZItem>()
   const add = (itemID: number, key: string, type: string, dateAdded: string): void => {
     items.set(itemID, {
-      id: itemID, key, type, fields: {}, creators: [], dateAdded, collections: [], tags: [], notes: [], pdfs: [], lastPage: null
+      id: itemID, key, type, fields: {}, creators: [], dateAdded, collections: [], tags: [], notes: [], pdfs: [], lastPage: null, readLog: []
     })
   }
   // 普通条目（附件、笔记、批注不算），回收站里的不要
@@ -281,15 +324,36 @@ function readAll(z: Database.Database, dataDir: string): ZoteroData {
     const it = items.get(r.itemID)
     if (it) it.creators.push({ first: r.firstName ?? '', last: r.lastName ?? '', mode: r.fieldMode, type: r.creatorType })
   }
-  // 子笔记。插件往笔记里存数据的（Chartero 的阅读统计：正文是一串 JSON）不算用户写的
+  // 子笔记。Chartero 插件把阅读统计存在笔记里（一串 JSON），都挂在一条"阅读历史记录"条目下，
+  // 每条开头写着被读的那篇的 key（pages 记录是附件 key，readingTime 记录是条目 key）。不算用户写的笔记；
+  // pages 记录里每秒一个时间戳，按天数出来就是那几天的阅读时长，记到对应的那条论文上
+  const keyToItem = new Map<string, number>()
+  for (const it of items.values()) keyToItem.set(it.key, it.id)
+  const attKeyToParent = new Map<string, number>()
+  for (const r of q<{ key: string; parentItemID: number | null }>(
+    'SELECT i.key AS key, a.parentItemID AS parentItemID FROM itemAttachments a JOIN items i ON i.itemID = a.itemID WHERE i.libraryID = ?',
+    libraryId
+  ))
+    if (r.parentItemID !== null) attKeyToParent.set(r.key, r.parentItemID)
   for (const r of q<{ parentItemID: number; note: string }>(
     'SELECT n.parentItemID, n.note FROM itemNotes n JOIN items i ON i.itemID = n.itemID WHERE i.libraryID = ? AND n.parentItemID IS NOT NULL',
     libraryId
   )) {
-    const it = items.get(r.parentItemID)
-    if (!it || r.note.includes('chartero#') || /\{"(readingTime|pages)"/.test(r.note)) continue
+    const cn = charteroNote(r.note)
+    if (cn) {
+      const targetId = (cn.key ? attKeyToParent.get(cn.key) ?? keyToItem.get(cn.key) : undefined) ?? r.parentItemID
+      const target = items.get(targetId)
+      if (target) {
+        for (const h of cn.days) {
+          const one = target.readLog.find((x) => x.day === h.day)
+          if (one) one.seconds += h.seconds
+          else target.readLog.push({ ...h })
+        }
+      }
+      continue
+    }
     const text = stripHtml(r.note)
-    if (text) it.notes.push(text)
+    if (text) items.get(r.parentItemID)?.notes.push(text)
   }
   // 分类：有上级的写成 "上级 / 本级"
   const colls = new Map<number, { name: string; parent: number | null }>()
@@ -507,8 +571,10 @@ export async function importZotero(
   onProgress: (p: ZoteroProgress) => void
 ): Promise<ZoteroImportResult> {
   const result: ZoteroImportResult = {
-    imported: [], merged: [], failed: [], noPdf: [], alreadyImported: 0, categories: 0, tags: 0, progress: 0
+    imported: [], merged: [], failed: [], noPdf: [], alreadyImported: 0, categories: 0, tags: 0, progress: 0,
+    historySeconds: 0, historyDays: 0
   }
+  const historyDays = new Set<string>()
   const data = readZotero(dataDir)
   const want = new Set(keys)
   const chosen = data.items.filter((it) => want.has(it.key))
@@ -553,6 +619,14 @@ export async function importZotero(
         if (opts.tags) result.tags += addReadingTags(reading.id, it.tags)
         if (opts.progress && it.lastPage) result.progress += setPage.run(it.lastPage, reading.id).changes
         link.run(data.libraryId, it.key, reading.id, now())
+        // Chartero 记的阅读历史：只给新导进来的记，重复导入不重复算
+        if (created && it.readLog.length > 0) {
+          for (const h of it.readLog) {
+            addReadSeconds(reading.id, h.seconds, h.day)
+            result.historySeconds += h.seconds
+            historyDays.add(h.day)
+          }
+        }
         if (created) result.imported.push({ ...reading, title })
         else result.merged.push(reading.id)
       } catch (err) {
@@ -564,6 +638,9 @@ export async function importZotero(
     }
   }
   libraryChanged()
+  result.historySeconds = Math.round(result.historySeconds)
+  result.historyDays = historyDays.size
+  if (result.imported.length > 0) queueIndex(result.imported.map((r) => r.id))
   // 新导入的：用 DOI 补被引次数、开放获取这些，查期刊分区，做标题翻译和简介；单独的 PDF 走普通的联网查询
   if (result.imported.length > 0) afterImportWithMeta(result.imported.filter((r) => !needsLookup.includes(r.id)).map((r) => r.id))
   if (needsLookup.length > 0) afterImport(needsLookup)

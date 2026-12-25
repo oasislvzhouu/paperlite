@@ -1,5 +1,5 @@
 /** 书架相关的数据读写：论文列表（带元数据与分类）、分类、论文元数据、讨论记录 */
-import type { Category, ChatMessage, ChatSummary, PaperMeta, ShelfItem } from '../shared/types'
+import type { Category, ChatMessage, ChatSummary, MetaEdit, PaperMeta, ShelfItem, TagCount } from '../shared/types'
 import { getDb } from './db'
 import { journalInfoFor, issnKeys } from './journal'
 
@@ -7,18 +7,20 @@ const META_COLS = [
   'doi', 'title', 'title_zh', 'title_en', 'journal', 'issn', 'issns', 'publisher', 'year', 'pub_date', 'volume', 'issue',
   'pages', 'url', 'pub_type', 'authors', 'is_oa', 'oa_url',
   'abstract', 'keywords', 'impact_factor', 'jcr_quartile', 'cas_zone', 'zone_tags', 'cited_by', 'field', 'summary', 'remarks',
+  'edited',
   'lookup_status', 'lookup_error', 'lookup_at', 'summary_at'
 ] as const
 type MetaCol = (typeof META_COLS)[number]
 export type MetaPatch = Partial<Record<MetaCol, unknown>>
 
 /** 存成 JSON 字符串的那几列 */
-const JSON_COLS = ['authors', 'keywords', 'zone_tags', 'issns'] as const
+const JSON_COLS = ['authors', 'keywords', 'zone_tags', 'issns', 'edited'] as const
 interface MetaRow extends Omit<PaperMeta, (typeof JSON_COLS)[number] | 'is_oa' | 'busy' | 'journalInfo'> {
   authors: string | null
   keywords: string | null
   zone_tags: string | null
   issns: string | null
+  edited: string | null
   is_oa: number | null
 }
 
@@ -36,6 +38,7 @@ const rowToMeta = (row: MetaRow): PaperMeta => ({
   authors: parseList(row.authors),
   keywords: parseList(row.keywords),
   zone_tags: parseList(row.zone_tags),
+  edited: parseList(row.edited),
   // 升级前导入的论文只有一列 issn
   issns: parseList(row.issns).length > 0 || !row.issn ? parseList(row.issns) : issnKeys([row.issn]),
   is_oa: row.is_oa === null ? null : row.is_oa !== 0
@@ -87,12 +90,19 @@ function loadItems(trashed: boolean): ShelfItem[] {
     list.push(r.tag)
     tags.set(r.reading_id, list)
   }
+  const notes = new Map<number, number>()
+  for (const r of db.prepare('SELECT reading_id, COUNT(*) AS c FROM highlights GROUP BY reading_id').all() as Array<{
+    reading_id: number
+    c: number
+  }>)
+    notes.set(r.reading_id, r.c)
   return rows.map((r) => ({
     ...r,
     deleted_at: r.deleted_at ?? null,
     meta: metas.get(r.id) ?? null,
     categoryIds: cats.get(r.id) ?? [],
-    tags: tags.get(r.id) ?? []
+    tags: tags.get(r.id) ?? [],
+    notes: notes.get(r.id) ?? 0
   }))
 }
 
@@ -129,6 +139,49 @@ export function updateMeta(readingId: number, patch: MetaPatch): PaperMeta {
     )
   }
   return getMeta(readingId) as PaperMeta
+}
+
+/** 可以手动改的字段 */
+const EDIT_FIELDS = [
+  'title', 'title_zh', 'title_en', 'journal', 'publisher', 'year', 'pub_date', 'volume', 'issue', 'pages', 'url', 'doi',
+  'pub_type', 'authors', 'keywords', 'abstract', 'remarks'
+] as const
+const PUB_TYPES = new Set(['journal', 'conference', 'preprint', 'thesis', 'book', 'chapter', 'report', 'software', 'webpage', 'other'])
+
+const cleanText = (v: unknown): string | null => {
+  const s = typeof v === 'string' ? v.replace(/\r\n?/g, '\n').trim() : ''
+  return s ? s : null
+}
+const cleanList = (v: unknown): string[] | null => {
+  const raw = Array.isArray(v) ? v.map(String) : typeof v === 'string' ? v.split(/[\n;；]+/) : []
+  const out = [...new Set(raw.map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean))]
+  return out.length > 0 ? out : null
+}
+
+/** 用户手动改论文信息。改到的字段记进 edited：以后「重新获取论文信息」时不覆盖它们。
+ *  doi 规范化成小写、去掉 https://doi.org/ 前缀；空字符串按清空处理 */
+export function saveMetaEdit(readingId: number, edits: MetaEdit): PaperMeta | null {
+  const before = getMeta(readingId)
+  if (!before) return null
+  const edited = new Set(before.edited)
+  for (const u of edits.unlock ?? []) edited.delete(u)
+  const patch: MetaPatch = {}
+  for (const k of EDIT_FIELDS) {
+    if (!(k in edits)) continue
+    const v = edits[k]
+    if (k === 'authors' || k === 'keywords') patch[k] = cleanList(v)
+    else if (k === 'pub_type') patch[k] = typeof v === 'string' && PUB_TYPES.has(v) ? v : null
+    else if (k === 'doi') {
+      const d = cleanText(v)
+      patch[k] = d ? d.replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '').replace(/^doi:\s*/i, '').trim().toLowerCase() || null : null
+    } else if (k === 'pub_date' || k === 'year') {
+      const t = cleanText(v)
+      patch[k] = t ? t.replace(/[./]/g, '-') : null
+    } else patch[k] = cleanText(v)
+    edited.add(k)
+  }
+  // 改了 DOI 而新 DOI 的刊物数据还没有：保留原样，不动 lookup_status
+  return updateMeta(readingId, { ...patch, edited: [...edited] })
 }
 
 /** 还没有元数据、或上次没查成的论文 id（回收站里的不算） */
@@ -195,13 +248,55 @@ export function addReadingTags(readingId: number, tags: Array<{ tag: string; kin
   })()
 }
 
+/** 从一篇论文上去掉一个标签 */
+export function removeReadingTag(readingId: number, tag: string): number {
+  return getDb().prepare('DELETE FROM reading_tags WHERE reading_id = ? AND tag = ?').run(readingId, tag).changes
+}
+
+/** 书架上用到的全部标签。手动打的排在前面，各自按字母顺序 */
+export function listTags(): TagCount[] {
+  return getDb()
+    .prepare(
+      `SELECT t.tag, MIN(t.kind) AS kind, COUNT(*) AS count FROM reading_tags t
+       JOIN readings r ON r.id = t.reading_id WHERE r.deleted_at IS NULL
+       GROUP BY t.tag ORDER BY MIN(t.kind), t.tag COLLATE NOCASE`
+    )
+    .all() as TagCount[]
+}
+
+const cleanTag = (s: string): string => s.replace(/[,，、;；]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)
+
+/** 把一个标签全部改成另一个名字（已经有新名字的论文不重复加）。返回受影响的论文数 */
+export function renameTag(oldName: string, newName: string): number {
+  const next = cleanTag(newName)
+  if (!next) throw new Error('标签名不能为空')
+  const db = getDb()
+  return db.transaction(() => {
+    const ids = (db.prepare('SELECT DISTINCT reading_id FROM reading_tags WHERE tag = ?').all(oldName) as Array<{
+      reading_id: number
+    }>).map((r) => r.reading_id)
+    db.prepare('DELETE FROM reading_tags WHERE tag = ?').run(oldName)
+    const ins = db.prepare('INSERT OR IGNORE INTO reading_tags (reading_id, tag, kind) VALUES (?, ?, 0)')
+    for (const id of ids) ins.run(id, next)
+    return ids.length
+  })()
+}
+
+/** 删掉一个标签（所有论文上）。返回受影响的论文数 */
+export function deleteTag(name: string): number {
+  return getDb().prepare('DELETE FROM reading_tags WHERE tag = ?').run(name).changes
+}
+
 /** 移出书架时把挂在阅读记录上的数据一并清掉（译文按原文哈希存，是共用的，不动） */
 export function deleteReadingExtras(readingId: number): void {
   const db = getDb()
   const tx = db.transaction((id: number) => {
     db.prepare('DELETE FROM chat_messages WHERE chat_id IN (SELECT id FROM chats WHERE reading_id = ?)').run(id)
-    for (const t of ['chats', 'paper_meta', 'reading_categories', 'reading_tags', 'zotero_items', 'highlights', 'page_parses'])
+    for (const t of ['chats', 'paper_meta', 'reading_categories', 'reading_tags', 'zotero_items', 'highlights', 'page_parses', 'reading_log', 'ft_meta'])
       db.prepare(`DELETE FROM ${t} WHERE reading_id = ?`).run(id)
+    // 全文索引的 FTS 表按 rowid 对应 page_text.id
+    db.prepare('DELETE FROM page_fts WHERE rowid IN (SELECT id FROM page_text WHERE reading_id = ?)').run(id)
+    db.prepare('DELETE FROM page_text WHERE reading_id = ?').run(id)
   })
   tx(readingId)
 }

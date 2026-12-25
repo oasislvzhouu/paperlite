@@ -276,6 +276,10 @@ export async function lookupMeta(readingId: number, opts: { refresh?: boolean } 
   if (!row) return null
   const before = getMeta(readingId)
   if (before?.lookup_status === 'ok' && !opts.refresh) return before
+  // 用户手动改过的字段：联网查到什么、重新查时都不覆盖它们
+  const edited = new Set(before?.edited ?? [])
+  const keepEdited = (p: MetaPatch): MetaPatch =>
+    Object.fromEntries(Object.entries(p).filter(([k]) => !edited.has(k))) as MetaPatch
 
   let hints: PdfHints
   try {
@@ -284,15 +288,17 @@ export async function lookupMeta(readingId: number, opts: { refresh?: boolean } 
     console.warn(`[paperlite-meta] 读不了 ${row.original_name}：`, String(err).slice(0, 120))
     hints = { xmpDois: [], textDois: [], title: null, firstPage: '' }
   }
+  // 用户改过 DOI（PDF 里认不出、或者认错了）：按他填的 DOI 查
+  if (edited.has('doi') && before?.doi) hints.xmpDois = [before.doi]
   if (opts.refresh && before) {
-    // 重新查：清掉上次联网查到的内容（AI 写的简介跟着重做）
-    updateMeta(readingId, {
+    // 重新查：清掉上次联网查到的内容（AI 写的简介跟着重做）。手动改过的字段不清
+    updateMeta(readingId, keepEdited({
       doi: null, title_zh: null, title_en: null, journal: null, issn: null, issns: [], publisher: null, year: null,
       pub_date: null, volume: null, issue: null, pages: null, url: null, pub_type: null,
       authors: [], is_oa: null,
       oa_url: null, abstract: null, keywords: [], impact_factor: null, jcr_quartile: null, cas_zone: null, zone_tags: [],
       cited_by: null, field: null, summary: null, lookup_error: null
-    })
+    }))
   }
 
   const fromName = filenameTitle(row.original_name)
@@ -400,12 +406,26 @@ export async function lookupMeta(readingId: number, opts: { refresh?: boolean } 
   }
 
   const meta = updateMeta(readingId, {
-    ...patch,
-    ...(refTitle && !patch.title ? { title: refTitle } : {}),
+    ...keepEdited({ ...patch, ...(refTitle && !patch.title ? { title: refTitle } : {}) }),
     lookup_status: status,
     lookup_error: error,
     lookup_at: now()
   })
+  // 重新获取没成功（没查到或连不上）：刚才清掉的旧信息恢复回来——一次失败的刷新不该把原来查到的内容弄没
+  if (opts.refresh && before && status !== 'ok' && before.lookup_status === 'ok') {
+    const restore: MetaPatch = {}
+    const src = before as unknown as Record<string, unknown>
+    for (const k of [
+      'doi', 'title', 'title_zh', 'title_en', 'journal', 'issn', 'issns', 'publisher', 'year', 'pub_date', 'volume', 'issue', 'pages',
+      'url', 'pub_type', 'authors', 'is_oa', 'oa_url', 'abstract', 'keywords', 'impact_factor', 'jcr_quartile', 'cas_zone', 'zone_tags',
+      'cited_by', 'field', 'summary'
+    ]) {
+      if (!edited.has(k)) (restore as Record<string, unknown>)[k] = src[k]
+    }
+    updateMeta(readingId, { ...restore, lookup_status: 'ok', lookup_error: '重新获取没查到，保留了原来的信息' })
+    notify(readingId)
+    return getMeta(readingId)
+  }
   notify(readingId)
 
   // 3) 期刊的分区、影响因子：拿 ISSN 去 LetPub 查（不用配置），并上导入的数据文件。
@@ -547,7 +567,11 @@ async function runTitleBatch(): Promise<void> {
     for (const it of out) {
       const id = Number(it?.id)
       if (!Number.isInteger(id) || !ids.includes(id)) continue
-      updateMeta(id, { title_zh: str(it.zh), title_en: str(it.en) })
+      const edited = new Set(getMeta(id)?.edited ?? [])
+      const patch: MetaPatch = {}
+      if (!edited.has('title_zh')) patch.title_zh = str(it.zh)
+      if (!edited.has('title_en')) patch.title_en = str(it.en)
+      if (Object.keys(patch).length > 0) updateMeta(id, patch)
     }
   } catch (err) {
     console.warn('[paperlite-meta] 标题翻译失败：', String(err).slice(0, 160))
@@ -663,8 +687,9 @@ async function fillMissing(readingId: number): Promise<void> {
   const m = getMeta(readingId)
   if (!m?.doi) return
   const cur = m as unknown as Record<string, unknown>
-  const needCr = CR_KEYS.some((k) => isBlank(cur[k]))
-  const needOa = OA_KEYS.some((k) => isBlank(cur[k]))
+  const edited = new Set(m.edited ?? [])
+  const needCr = CR_KEYS.some((k) => !edited.has(k) && isBlank(cur[k]))
+  const needOa = OA_KEYS.some((k) => !edited.has(k) && isBlank(cur[k]))
   if (!needCr && !needOa) return
   const cr = needCr ? await attempt(() => crossrefByDoi(m.doi as string)) : { value: null, offline: false }
   if (cr.offline) return
@@ -677,7 +702,7 @@ async function fillMissing(readingId: number): Promise<void> {
   }
   const fill: MetaPatch = {}
   for (const k of [...CR_KEYS, ...OA_KEYS]) {
-    if (isBlank(cur[k]) && !isBlank(cand[k])) fill[k] = cand[k]
+    if (!edited.has(k) && isBlank(cur[k]) && !isBlank(cand[k])) fill[k] = cand[k]
   }
   if (Object.keys(fill).length > 0) {
     updateMeta(readingId, fill)

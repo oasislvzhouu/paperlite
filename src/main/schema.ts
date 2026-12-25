@@ -98,6 +98,8 @@ export const SCHEMA_SQL = `
       summary       TEXT,
       -- 用户自己的备注（从 Zotero 导入时是它那边的子笔记合在一起）
       remarks       TEXT,
+      -- 用户手动改过的字段名（JSON 数组）。联网重查出版信息时不动这些字段
+      edited        TEXT,
       lookup_status TEXT NOT NULL DEFAULT 'pending',
       lookup_error  TEXT,
       lookup_at     TEXT,
@@ -187,6 +189,29 @@ export const SCHEMA_SQL = `
       error         TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_llm_usage_day ON llm_usage(day);
+    -- 阅读记录：每天每篇读了多少秒。阅读器结算时长时写；从 Zotero（Chartero 插件）搬来的历史也记在这里
+    CREATE TABLE IF NOT EXISTS reading_log (
+      day        TEXT NOT NULL,
+      reading_id INTEGER NOT NULL,
+      seconds    INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (day, reading_id)
+    );
+    -- 全文索引：每页提取出的文字（MuPDF），以及分词后的 FTS5 表（西文按词、中文按相邻两个字）
+    CREATE TABLE IF NOT EXISTS page_text (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      reading_id INTEGER NOT NULL,
+      page       INTEGER NOT NULL,
+      text       TEXT NOT NULL,
+      UNIQUE (reading_id, page)
+    );
+    CREATE INDEX IF NOT EXISTS idx_page_text_reading ON page_text(reading_id);
+    CREATE TABLE IF NOT EXISTS ft_meta (
+      reading_id INTEGER PRIMARY KEY,
+      pages      INTEGER NOT NULL,
+      chars      INTEGER NOT NULL,
+      indexed_at TEXT NOT NULL
+    );
+    CREATE VIRTUAL TABLE IF NOT EXISTS page_fts USING fts5(tokens, tokenize='unicode61');
   `
 
 const columnExists = (db: Sqlite, table: string, col: string): boolean =>
@@ -207,6 +232,38 @@ const MIGRATIONS: Array<{ note: string; up: (db: Sqlite) => void }> = [
       addColumn(db, 'readings', 'warmed_at', 'TEXT')
       for (const c of ['pub_date', 'volume', 'issue', 'pages', 'url', 'pub_type', 'remarks']) addColumn(db, 'paper_meta', c, 'TEXT')
       db.exec('CREATE INDEX IF NOT EXISTS idx_readings_deleted ON readings(deleted_at)')
+    }
+  },
+  {
+    note: '元数据编辑：记下用户改过的字段',
+    up: (db) => addColumn(db, 'paper_meta', 'edited', 'TEXT')
+  },
+  {
+    note: '阅读记录、全文索引',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS reading_log (
+          day        TEXT NOT NULL,
+          reading_id INTEGER NOT NULL,
+          seconds    INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (day, reading_id)
+        );
+        CREATE TABLE IF NOT EXISTS page_text (
+          id         INTEGER PRIMARY KEY AUTOINCREMENT,
+          reading_id INTEGER NOT NULL,
+          page       INTEGER NOT NULL,
+          text       TEXT NOT NULL,
+          UNIQUE (reading_id, page)
+        );
+        CREATE INDEX IF NOT EXISTS idx_page_text_reading ON page_text(reading_id);
+        CREATE TABLE IF NOT EXISTS ft_meta (
+          reading_id INTEGER PRIMARY KEY,
+          pages      INTEGER NOT NULL,
+          chars      INTEGER NOT NULL,
+          indexed_at TEXT NOT NULL
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS page_fts USING fts5(tokens, tokenize='unicode61');
+      `)
     }
   }
 ]

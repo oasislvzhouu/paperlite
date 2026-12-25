@@ -208,6 +208,8 @@ export interface PaperMeta {
   summary: string | null
   /** 用户自己的备注（几条合在一起，空行分隔） */
   remarks: string | null
+  /** 用户手动改过的字段名。「重新获取论文信息」时不动它们 */
+  edited: string[]
   /** pending 还没查；ok 查到了；not_found 查不到；offline 断网或接口不通；failed 出错 */
   lookup_status: 'pending' | 'ok' | 'not_found' | 'offline' | 'failed'
   lookup_error: string | null
@@ -232,12 +234,208 @@ export type PubType =
   | 'webpage' // 网页等电子资源 [EB/OL]
   | 'other' // 其它 [Z]
 
-/** 书架条目 = 阅读记录 + 元数据 + 所属分类 + 标签 */
+/** 书架条目 = 阅读记录 + 元数据 + 所属分类 + 标签 + 笔记数 */
 export interface ShelfItem extends ReadingMeta {
   meta: PaperMeta | null
   categoryIds: number[]
   /** 标签：手动打的在前，来源自动带的在后 */
   tags: string[]
+  /** 高亮（带笔记的和不带的）的条数 */
+  notes: number
+}
+
+/** 标签及其用到它的论文数。kind 0 是手动打的，1 是来源自动带的 */
+export interface TagCount {
+  tag: string
+  kind: number
+  count: number
+}
+
+/* ── 元数据编辑 ── */
+
+/** 可以手动改的字段。字符串字段传 null 表示清空；authors、keywords 是字符串数组 */
+export type MetaField =
+  | 'title'
+  | 'title_zh'
+  | 'title_en'
+  | 'journal'
+  | 'publisher'
+  | 'year'
+  | 'pub_date'
+  | 'volume'
+  | 'issue'
+  | 'pages'
+  | 'url'
+  | 'doi'
+  | 'pub_type'
+  | 'authors'
+  | 'keywords'
+  | 'abstract'
+  | 'remarks'
+
+export type MetaEdit = Partial<Record<MetaField, string | string[] | PubType | null>> & {
+  /** 不再锁定这些字段：以后联网重查时可以覆盖它们 */
+  unlock?: MetaField[]
+}
+
+/* ── 全文检索 ── */
+
+export interface FtHit {
+  readingId: number
+  page: number
+  /** 命中的一小段原文 */
+  snippet: string
+  /** 查询词在 snippet 里的 [start, end) 位置（不区分大小写匹配到的） */
+  marks: Array<[number, number]>
+}
+
+export interface FtResult {
+  hits: FtHit[]
+  total: number
+  /** 已经建好全文索引的论文数 */
+  indexed: number
+  /** 书架上总共有多少篇 */
+  totalPapers: number
+  /** 后台还在建索引 */
+  building: boolean
+  /** 后台建索引的进度（正在建时） */
+  progress: { done: number; total: number } | null
+}
+
+/* ── 阅读统计 ── */
+
+export type ReadingRange = '7d' | '30d' | 'all'
+
+export interface ReadingDay {
+  /** 本地日期 YYYY-MM-DD */
+  day: string
+  seconds: number
+}
+
+export interface ReadingTopPaper {
+  readingId: number
+  title: string
+  seconds: number
+}
+
+export interface ReadingStats {
+  range: ReadingRange
+  totalSeconds: number
+  /** 这段时间里读过（有记录）的天数 */
+  activeDays: number
+  /** 读过多少篇 */
+  papers: number
+  /** 每天一行，范围里没读的日子是 0；范围太长（全部）时只给最近 60 天 */
+  byDay: ReadingDay[]
+  /** 按阅读时长降序的前 20 篇 */
+  byPaper: ReadingTopPaper[]
+  /** 全部时间的累计（用来显示"累计读了多久"） */
+  allTimeSeconds: number
+  /** byDay 是不是被截断了（"全部"只画最近 60 天） */
+  truncated: boolean
+}
+
+/** 导出带批注的 PDF 时，阅读器传来的"块序号 → 页码"信息 */
+export interface AnnotBlockMeta {
+  /** 页码（1 起） */
+  page: number
+  /** 跨页段落（高亮可能落在下一页） */
+  cross: 'col' | 'page' | null
+}
+
+export interface AnnotExportResult {
+  ok: boolean
+  /** 用户在保存对话框里点了取消 */
+  canceled?: boolean
+  /** 写成批注的高亮数 / 没能在原文里对上的高亮数 */
+  written: number
+  skipped: number
+  /** 另存到哪了 */
+  path?: string
+  error?: string
+}
+
+/* ── 查重与合并 ── */
+
+export interface DupGroupItem {
+  id: number
+  title: string
+  titleAlt: string | null
+  authors: string[]
+  journal: string | null
+  year: string | null
+  doi: string | null
+  pages: string | null
+  size_bytes: number
+  page_count: number | null
+  /** 高亮和笔记数 */
+  notes: number
+  last_page: number
+  opened: boolean
+  /** 建议保留这篇 */
+  suggested: boolean
+}
+
+export interface DupGroup {
+  /** 为什么算重复：DOI 相同 / 规范化后的标题相同 / 标题很像且第一作者相同、年份相近 */
+  reason: 'doi' | 'title' | 'similar'
+  /** 建议保留的那篇 id */
+  suggest: number
+  items: DupGroupItem[]
+}
+
+/** 合并时一条高亮在保留的那篇上的新位置（阅读器按文字重新对位后给出） */
+export interface MovedHighlight {
+  hlId: number
+  block_index: number
+  start: number
+  end: number
+}
+
+export interface MergeResult {
+  ok: boolean
+  error?: string
+  movedHighlights: number
+  /** 没能在保留那篇里对上的高亮数（它们留在回收站里的原篇上） */
+  lostHighlights: number
+  movedChats: number
+  /** 合并完移进回收站的原篇 id */
+  trashed: number[]
+}
+
+/* ── 参考文献面板 ── */
+
+/** 文后参考文献里的一条（从排版后的参考文献区解析出来） */
+export interface RefEntry {
+  /** 条目编号（[1] → 1）；没有编号为 null */
+  number: number | null
+  text: string
+  doi: string | null
+  /** 从原文里猜出来的题名（带引号的最先，其次 [J] 这类标识前面的那段）；猜不出为 null */
+  title: string | null
+  /** 书架上对应的论文 id；不在书架为 null */
+  readingId: number | null
+}
+
+/** "引用它的论文"里的一条（OpenAlex） */
+export interface CitingEntry {
+  title: string
+  doi: string | null
+  year: string | null
+  journal: string | null
+  authors: string
+  /** 已在书架上对应的论文 id；没有为 null */
+  readingId: number | null
+}
+
+export interface CitingResult {
+  ok: boolean
+  /** 这篇没有 DOI，查不了 */
+  noDoi?: boolean
+  error?: string
+  /** OpenAlex 上的被引总数 */
+  total: number
+  entries: CitingEntry[]
 }
 
 /* ── 引文 ── */
@@ -301,6 +499,9 @@ export interface ZoteroImportResult {
   categories: number
   tags: number
   progress: number
+  /** 从 Zotero（Chartero 插件）搬来的历史阅读时长：多少秒、多少天 */
+  historySeconds: number
+  historyDays: number
 }
 
 export interface Category {

@@ -7,8 +7,28 @@
 - PDF 导入（多选、SHA-256 去重、拷贝入库），**把 PDF 文件拖进窗口即可导入**
 - 书架：每篇论文是一张卡片（首页缩略图、标题、中文标题、期刊与年份、阅读进度线）；
   **分类**（一篇可属多个分类，左侧栏筛选）；搜索可按标题、中文标题、期刊、作者、关键词、标签
-- **多选**：书架右上角「选择」（或者按住 Ctrl 点卡片），选几篇一起复制参考文献表、加进分类、移出书架；
+- **多选**：书架右上角「选择」（或者按住 Ctrl 点卡片），选几篇一起复制参考文献表、加进分类、打标签、移出书架；
   Shift 点是连选，Esc 取消
+- **文献管理**：
+  - **标签**：左侧栏列出用到的标签（鼠标右键重命名 / 删除）；卡片菜单「标签…」里增删单篇的标签，多选后可以批量打标签。
+    搜索也搜标签
+  - **编辑信息**：卡片菜单「编辑信息…」里手动改标题、作者、期刊、年卷期页、DOI、类型、摘要、备注……只提交改动过的字段；
+    改过的字段会被锁定，以后「重新获取论文信息」时不覆盖（字段旁点「已改 ✕」可以解锁）。
+    重新获取如果没查到，原来的信息会保留，不会被清空
+  - **排序与筛选**：书架右上角可按最近阅读 / 最近添加 / 标题 / 年份 / 期刊排序，按未读 / 在读 / 读完筛选；左侧栏点标签也是一种筛选
+  - **查重与合并**：顶栏「查重」。DOI 相同、标题相同，或标题很像且第一作者相同、年份相差不超过 1 的归为一组；
+    每组选一篇保留，别的高亮按文字重新对位到保留那篇上，讨论、分类、标签、阅读记录和空着的出版信息并过来，
+    原篇移进回收站。对不上的高亮留在回收站的原篇里
+  - **全文检索**：顶栏「全文检索」。后台用 MuPDF 把每篇每一页的文字提出来建索引（西文按词、中文按相邻两个字），
+    中英文都能搜，多个词用空格隔开（都要有）；点一条结果打开那篇并跳到对应页。扫描件按 PDF 自带的文字层建索引
+  - **阅读统计**：顶栏「阅读统计」。阅读器里打开论文时计时（窗口看不见时不计），每分钟结算一次；
+    近 7 天 / 近 30 天 / 全部的总时长、阅读天数、日均、读过的篇数、每天的柱状图和读得最多的论文。
+    从 Zotero 导入时，Chartero 插件记的历史阅读时长也搬过来
+  - **参考文献面板**：阅读器工具栏「参」。列出文后参考文献（解析编号、DOI、题名），已在书架的标出来点一下就打开，
+    不在书架的可以单独或一键「下载全文」（填进「下载论文」窗口）；另一页签经 OpenAlex 列出引用这篇的论文（最近 40 篇），同样标出已在书架的
+  - **导出带高亮的 PDF**：阅读器笔记侧栏右上角「导出 PDF」。把每条高亮按文字在原页面上找到位置、写成真正的 PDF 高亮批注
+    （笔记写进批注内容），另存一份新 PDF；没能在原文里对上的高亮会如实报数
+  - **标签、编辑、排序筛选**是管理的基础；「从 Zotero 搬过来」之后一个应用就能管和读
 - **论文信息**：导入后自动联网查 DOI、期刊、年份、作者、开放获取、被引次数、关键词（Crossref、OpenAlex）；
   鼠标停在卡片上出一张简介卡，逐项列出这些信息和 AI 写的中文简介
 - **期刊分区与影响因子**：不用登录、不用密钥。导入论文后拿期刊的 ISSN 去
@@ -167,7 +187,8 @@ BibTeX 按文献类型选条目种类（`article`、`inproceedings`、`phdthesis
 npm run fixtures     # 重新生成双栏测试 PDF（纯 Python，无依赖）
 npm run test:reflow  # Node 24 原生跑 TS 引擎：8 项断言（栏序/段落/页眉过滤/连字符…）
 npm run test:cite    # 引文格式化：53 条断言（GB/T 7714 各类文献、作者写法、BibTeX、参考文献表）
-npm run test:schema  # 数据库结构升级：32 条断言（老库升级后数据还在、出错整体回滚、新库不出错）
+npm run test:schema  # 数据库结构升级：38 条断言（老库升级后数据还在、出错整体回滚、新库不出错、FTS5 能用）
+npm run test:manage  # 文献管理纯逻辑：35 条断言（查重规则、全文分词、参考文献解析）
 ```
 
 ## 许可
@@ -190,11 +211,16 @@ src/
 │                zotero：从 Zotero 导入——复制它的数据库再读，认出 PDF、元数据、分类、标签、阅读进度
 │                cite：引文格式化（GB/T 7714-2015、BibTeX）；schema：表结构与升级步骤（不依赖 Electron，可单独测试）；
 │                  library：导入、回收站；db：打开库、自检、备份、从备份恢复
+│                duplicates / dup-core：查重与合并（合并规则是纯函数）；annot：把高亮写回 PDF（MuPDF 批注）
+│                fulltext / ft-core / ft-worker：全文检索（worker 线程逐页取字，FTS5 索引，中文按两字）
+│                stats：阅读统计（reading_log）；refs / refs-core：参考文献对上书架、OpenAlex 查引用
 │                ai：OpenAI 兼容的大模型客户端（流式输出）；chat：讨论记录的存取与流式转发
-│                ai-settings：模型配置与密钥的读写（密钥只在主进程）；shelf：书架、分类、元数据的读写
+│                ai-settings：模型配置与密钥的读写（密钥只在主进程）；shelf：书架、分类、标签、元数据的读写
 ├─ preload/     contextBridge 单一出口 window.paperlite
 ├─ renderer/    Vite + 原生 TS：书架 + pdf.js 阅读器（含 CJK cmaps 离线分发）
-│                shelf-view（卡片、分类栏、悬停简介卡、拖入导入）、chat-panel（与 AI 讨论的侧栏）、
+│                shelf-view（卡片、分类栏、标签栏、悬停简介卡、拖入导入）、meta-edit（编辑信息窗口）、
+│                dups-view（查重合并窗口）、fulltext-view（全文检索窗口）、stats-view（阅读统计窗口）、
+│                chat-panel（与 AI 讨论的侧栏）、refs-panel（阅读器的参考文献侧栏）、
 │                markdown（AI 回复的 Markdown 渲染，公式走 KaTeX）、ai-settings-view（模型设置窗口）、
 │                usage-view（用量统计窗口）、fetch-view（下载论文窗口）、zotero-view（从 Zotero 导入的窗口）
 └─ shared/      跨进程类型
@@ -231,7 +257,7 @@ npm run dist
 
 `%APPDATA%/paperlite/`：`paperlite.db`（SQLite）、`library/`（PDF 文件，按 sha256 命名）、`thumbs/`（首页缩略图）、`ocr-models/`（自动下载的识别模型，如果 `resources/ocr/` 里没有）、`settings.json`（模型配置和密钥、各模型单价、「论文下载」系统的目录和 Python）、`backups/`（数据库的自动备份）、`trash/`（彻底删除的 PDF 挪到这里，不直接删）。
 
-`paperlite.db` 里按论文存的有：识别结果 `ocr_pages`（按 PDF 的 SHA-256 索引）、出版信息与简介 `paper_meta`、分类 `categories` / `reading_categories`、讨论记录 `chats` / `chat_messages`，高亮 `highlights`、标签 `reading_tags`，以及从 Zotero 导入的对应关系 `zotero_items`。移进回收站时这些都还在，彻底删除时才跟着删；`ocr_pages` 和段落译文 `translations` 按内容索引，保留下来下次还能用。另外几张表不跟着论文删除：`journal_cache`（从 LetPub 查到的分区和指标，按 ISSN）、`journal_rows`（导入的数据文件）和 `llm_usage`（大模型用量，每次调用一行；在用量统计窗口里可以清空）。
+`paperlite.db` 里按论文存的有：识别结果 `ocr_pages`（按 PDF 的 SHA-256 索引）、出版信息与简介 `paper_meta`（`edited` 列记着用户手动改过的字段名）、分类 `categories` / `reading_categories`、讨论记录 `chats` / `chat_messages`，高亮 `highlights`、标签 `reading_tags`，以及从 Zotero 导入的对应关系 `zotero_items`、每天每篇的阅读秒数 `reading_log`、全文索引 `page_text`（每页文字）和 `page_fts`（FTS5 分词表）/`ft_meta`。移进回收站时这些都还在，彻底删除时才跟着删；`ocr_pages` 和段落译文 `translations` 按内容索引，保留下来下次还能用。另外几张表不跟着论文删除：`journal_cache`（从 LetPub 查到的分区和指标，按 ISSN）、`journal_rows`（导入的数据文件）和 `llm_usage`（大模型用量，每次调用一行；在用量统计窗口里可以清空）。
 
 要从一个备份恢复：先退出 PaperLite，把 `backups/` 里那份复制成 `paperlite.db`（原来的改名留着），再启动。
 （启动时的自检发现库损坏会自动这么做一次，并弹窗告诉你。）
@@ -243,5 +269,5 @@ npm run dist
 - [x] Phase 3 标注与笔记
 - [x] Phase 4 AI 研读（段落翻译、与 AI 讨论论文、论文简介与中文标题）
 - [x] Phase 5 文献元数据（Crossref / OpenAlex / EasyScholar / LetPub，JCR 与分区表数据文件，从 Zotero 导入；arXiv 未做）
-- [ ] Phase 7 文献管理（标签面板与编辑、元数据编辑、排序筛选、查重合并、全文检索、高亮写回 PDF、阅读统计）
+- [x] Phase 7 文献管理（标签、元数据编辑、排序筛选、查重合并、全文检索、高亮写回 PDF、阅读统计、参考文献面板）
 - [ ] Phase 6 账号与同步后端

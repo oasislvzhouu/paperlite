@@ -7,10 +7,11 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
     build: {
       rollupOptions: {
-        // OCR worker 要单独成一个文件（worker_threads 按路径加载），不并进 index.js
+        // worker 要单独成文件（worker_threads 按路径加载），不并进 index.js
         input: {
           index: resolve('src/main/index.ts'),
-          'ocr-worker': resolve('src/main/ocr-worker.ts')
+          'ocr-worker': resolve('src/main/ocr-worker.ts'),
+          'ft-worker': resolve('src/main/ft-worker.ts')
         }
       }
     }

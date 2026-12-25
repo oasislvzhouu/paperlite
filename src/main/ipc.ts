@@ -14,7 +14,12 @@ import { registerUsageIpc } from './usage'
 import { explainImage, llmStatus, parsePageFormulas, recognizeFormula, translateParagraphs } from './llm'
 import { registerFetchIpc } from './fetcher'
 import { registerZoteroIpc } from './zotero'
-import type { CiteStyle, ImportResult, OpenReadingResult, OcrProgress, OcrRecognizeResult, ReadingMeta, ShelfItem } from '../shared/types'
+import { addReadSeconds, readingStats } from './stats'
+import { fulltextStatus, reindexAll, searchFulltext } from './fulltext'
+import { registerAnnotIpc } from './annot'
+import { listDuplicates, mergeReadings } from './duplicates'
+import { registerRefsIpc } from './refs'
+import type { CiteStyle, DupGroup, FtResult, ImportResult, MergeResult, MovedHighlight, OpenReadingResult, OcrProgress, OcrRecognizeResult, ReadingMeta, ReadingRange, ReadingStats, ShelfItem } from '../shared/types'
 
 export function registerIpc(): void {
   // 分类、元数据、AI 讨论、模型设置、期刊指标、论文下载、回收站、从 Zotero 导入的接口分散在各自的模块里
@@ -26,6 +31,8 @@ export function registerIpc(): void {
   registerUsageIpc()
   registerFetchIpc()
   registerZoteroIpc()
+  registerAnnotIpc()
+  registerRefsIpc()
 
   ipcMain.handle('library:list', (): ShelfItem[] => {
     const rows = listShelf().map((r) => (r.meta ? { ...r, meta: { ...r.meta, busy: aiBusy(r.id) } } : r))
@@ -204,6 +211,28 @@ export function registerIpc(): void {
     if (text) await clipboard.writeText(text)
     return text
   })
+
+  /* ── 阅读统计 ── */
+  // 阅读器结算阅读时长时调用（秒）。同一天同一篇累加
+  ipcMain.handle('readlog:add', (_e, readingId: number, seconds: number): boolean => {
+    if (Number.isFinite(readingId) && readingId > 0) addReadSeconds(readingId, seconds)
+    return true
+  })
+  ipcMain.handle('stats:reading', (_e, range: ReadingRange): ReadingStats => readingStats(range))
+
+  /* ── 全文检索 ── */
+  ipcMain.handle('ft:search', (_e, query: string): FtResult => searchFulltext(String(query ?? '')))
+  ipcMain.handle('ft:status', (): FtResult => fulltextStatus())
+  ipcMain.handle('ft:reindex', (): boolean => {
+    reindexAll()
+    return true
+  })
+
+  /* ── 查重与合并 ── */
+  ipcMain.handle('dups:find', (): DupGroup[] => listDuplicates())
+  ipcMain.handle('dups:merge', (_e, keepId: number, otherIds: number[], moved: MovedHighlight[]): MergeResult =>
+    mergeReadings(keepId, Array.isArray(otherIds) ? otherIds : [], Array.isArray(moved) ? moved : [])
+  )
 
   /* ── 划线高亮/笔记 ── */
 

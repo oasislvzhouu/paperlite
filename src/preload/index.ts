@@ -3,25 +3,36 @@ import type {
   AiProfileInput,
   AiSettingsInput,
   AiSettingsView,
+  AnnotBlockMeta,
+  AnnotExportResult,
   Category,
   ChatDelta,
   ChatMessage,
   ChatSendResult,
   ChatSummary,
+  CitingResult,
   CiteStyle,
+  DupGroup,
   FetchEvent,
   FetchItem,
+  FtResult,
   FetchSettings,
   FetchStatus,
   HistoryEntry,
   ImportResult,
   JcrImportResult,
   JcrStatus,
+  MergeResult,
+  MetaEdit,
+  MovedHighlight,
   OcrProgress,
   OcrRecognizeResult,
   OpenReadingResult,
   PaperMeta,
+  ReadingRange,
+  ReadingStats,
   ShelfItem,
+  TagCount,
   UsagePrices,
   UsageRange,
   UsageStats,
@@ -141,10 +152,50 @@ const api = {
   addCategoryToReadings: (readingIds: number[], ids: number[]): Promise<boolean> =>
     ipcRenderer.invoke('category:addToReadings', readingIds, ids),
 
+  /* ── 标签 ── */
+  listTags: (): Promise<TagCount[]> => ipcRenderer.invoke('tag:list'),
+  addTag: (readingId: number, tag: string): Promise<number> => ipcRenderer.invoke('tag:add', readingId, tag),
+  removeTag: (readingId: number, tag: string): Promise<number> => ipcRenderer.invoke('tag:remove', readingId, tag),
+  addTagToReadings: (readingIds: number[], tag: string): Promise<number> => ipcRenderer.invoke('tag:addToReadings', readingIds, tag),
+  renameTag: (oldName: string, newName: string): Promise<{ ok: boolean; count?: number; error?: string }> =>
+    ipcRenderer.invoke('tag:rename', oldName, newName),
+  deleteTag: (name: string): Promise<number> => ipcRenderer.invoke('tag:delete', name),
+
+  /* ── 手动编辑论文信息 ── */
+  /** 保存手动改的字段。改过的字段以后联网重查时不会被覆盖 */
+  saveMetaEdit: (readingId: number, edits: MetaEdit): Promise<PaperMeta | null> => ipcRenderer.invoke('meta:saveEdit', readingId, edits),
+
   /* ── 引文 ── */
   /** 几篇论文的参考文献表（按传入的顺序）。citeCopy 顺便写进剪贴板，返回生成的文字 */
   citeText: (ids: number[], style: CiteStyle): Promise<string> => ipcRenderer.invoke('cite:text', ids, style),
   citeCopy: (ids: number[], style: CiteStyle): Promise<string> => ipcRenderer.invoke('cite:copy', ids, style),
+
+  /* ── 阅读统计 ── */
+  /** 记一笔阅读时长（秒）；阅读器结算时长时调用 */
+  logReadTime: (readingId: number, seconds: number): Promise<boolean> => ipcRenderer.invoke('readlog:add', readingId, seconds),
+  readingStats: (range: ReadingRange): Promise<ReadingStats> => ipcRenderer.invoke('stats:reading', range),
+
+  /* ── 全文检索 ── */
+  ftSearch: (query: string): Promise<FtResult> => ipcRenderer.invoke('ft:search', query),
+  ftStatus: (): Promise<FtResult> => ipcRenderer.invoke('ft:status'),
+  ftReindex: (): Promise<boolean> => ipcRenderer.invoke('ft:reindex'),
+
+  /* ── 导出带高亮的 PDF ── */
+  /** blocksMeta：每块（按阅读器的块序号）的页码和跨页标记。targetPath 一般不给（弹保存对话框），给了就直接存到那 */
+  exportAnnotatedPdf: (readingId: number, blocksMeta: AnnotBlockMeta[], targetPath?: string): Promise<AnnotExportResult> =>
+    ipcRenderer.invoke('annot:export', readingId, blocksMeta, targetPath),
+
+  /* ── 查重与合并 ── */
+  findDuplicates: (): Promise<DupGroup[]> => ipcRenderer.invoke('dups:find'),
+  mergeReadings: (keepId: number, otherIds: number[], moved: MovedHighlight[]): Promise<MergeResult> =>
+    ipcRenderer.invoke('dups:merge', keepId, otherIds, moved),
+
+  /* ── 参考文献面板 ── */
+  /** 把参考文献条目和书架对上，返回各自对应的书架论文 id（不在书架为 null） */
+  matchRefs: (entries: Array<{ doi?: string | null; title?: string | null }>): Promise<Array<number | null>> =>
+    ipcRenderer.invoke('refs:match', entries),
+  /** 查引用这篇的论文（OpenAlex） */
+  citingRefs: (readingId: number): Promise<CitingResult> => ipcRenderer.invoke('refs:citing', readingId),
 
   /* ── 从 Zotero 导入 ── */
   /** Zotero 的数据目录在哪（没装 Zotero 或者找不到时为 null） */

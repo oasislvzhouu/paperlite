@@ -4,7 +4,8 @@ import { openAiSettings } from './ai-settings-view'
 import { h, hoverDelay, type Point } from './dom'
 import { openReader } from './reader'
 import { generateThumb } from './thumb'
-import type { Category, CiteStyle, ImportResult, JournalInfo, JournalZone, PaperMeta, ShelfItem } from '../../shared/types'
+import { openMetaEdit } from './meta-edit'
+import type { Category, CiteStyle, ImportResult, JournalInfo, JournalZone, PaperMeta, PubType, ShelfItem, TagCount } from '../../shared/types'
 
 const $ = <T extends HTMLElement>(sel: string): T => document.querySelector(sel) as T
 
@@ -21,6 +22,41 @@ let categories: Category[] = []
 let active: CatSel = 'all'
 let aiReady = false
 let hoverId: number | null = null
+
+/* ── 标签、排序、阅读状态筛选 ── */
+
+let tagCounts: TagCount[] = []
+/** 按哪个标签筛（null = 不按标签筛）。和分类筛选互斥：点标签回到"全部论文"再按标签筛 */
+let tagFilter: string | null = null
+type SortKey = 'recent' | 'added' | 'title' | 'year' | 'journal'
+let sortBy: SortKey = 'recent'
+type ReadFilter = 'all' | 'unread' | 'reading' | 'done'
+let readFilter: ReadFilter = 'all'
+
+const readStateOf = (r: ShelfItem): 'unread' | 'reading' | 'done' => {
+  if (r.page_count && r.last_page >= r.page_count && r.page_count > 0) return 'done'
+  if (r.last_opened_at || r.last_page > 1) return 'reading'
+  return 'unread'
+}
+
+const cmpTitle = (a: ShelfItem, b: ShelfItem): number =>
+  displayTitle(a).localeCompare(displayTitle(b), 'zh-Hans-CN', { numeric: true, sensitivity: 'base' })
+
+function sortItems(list: ShelfItem[]): ShelfItem[] {
+  if (sortBy === 'recent') return list
+  const arr = [...list]
+  if (sortBy === 'added') return arr.sort((a, b) => b.added_at.localeCompare(a.added_at))
+  if (sortBy === 'title') return arr.sort(cmpTitle)
+  if (sortBy === 'year') return arr.sort((a, b) => (Number(b.meta?.year) || 0) - (Number(a.meta?.year) || 0) || cmpTitle(a, b))
+  if (sortBy === 'journal')
+    return arr.sort((a, b) => {
+      const ja = a.meta?.journal ?? ''
+      const jb = b.meta?.journal ?? ''
+      if (!ja || !jb) return ja ? -1 : jb ? 1 : cmpTitle(a, b)
+      return ja.localeCompare(jb, 'zh-Hans-CN', { sensitivity: 'base' }) || cmpTitle(a, b)
+    })
+  return arr
+}
 
 /* ── 多选 ── */
 
@@ -563,7 +599,15 @@ function categoryChooser(r: ShelfItem): Node {
 function openCardMenu(anchor: HTMLElement, r: ShelfItem): void {
   const box = h('div', { class: 'menu' },
     categoryChooser(r),
+    menuItem('标签…', () => openTagChooser(anchor, r)),
     h('div', { class: 'menu-sep' }),
+    menuItem('编辑信息…', () => {
+      closePopover?.()
+      openMetaEdit(r, async () => {
+        showToast('已保存')
+        await refreshShelf()
+      })
+    }),
     menuItem('复制参考文献（GB/T 7714）', () => {
       closePopover?.()
       void copyCitations([r.id], 'gbt7714')
@@ -591,6 +635,67 @@ function openCardMenu(anchor: HTMLElement, r: ShelfItem): void {
     h('div', { class: 'menu-sep' }),
     menuItem('移出书架…', () => confirmRemove(anchor, r), 'danger'))
   openPopover(anchor, box, { width: 248, align: 'end' })
+}
+
+/* ── 标签选择器（单篇） ── */
+
+/** 给一篇论文管理标签：点 × 去掉、输入后回车或点「添加」加上；下面列出已有的标签可以一点就加 */
+function openTagChooser(anchor: Element, r: ShelfItem): void {
+  const tags = [...r.tags]
+  const box = h('div', { class: 'menu tag-chooser' })
+  const render = (): void => {
+    const input = h<HTMLInputElement>('input', { class: 'menu-input', type: 'text', placeholder: '输入标签后回车' })
+    const add = async (raw: string): Promise<void> => {
+      const tag = raw.replace(/[,，、;；]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)
+      if (!tag) return
+      if (!tags.includes(tag)) {
+        await window.paperlite.addTag(r.id, tag)
+        tags.push(tag)
+        r.tags = [...tags]
+      }
+      await refreshShelf()
+      render()
+    }
+    const list = tags.length > 0
+      ? h('div', { class: 'tc-list' }, ...tags.map((t) => {
+          const rm = h('button', { type: 'button', title: '去掉这个标签' }, '✕')
+          rm.addEventListener('click', async () => {
+            await window.paperlite.removeTag(r.id, t)
+            tags.splice(tags.indexOf(t), 1)
+            r.tags = [...tags]
+            await refreshShelf()
+            render()
+          })
+          return h('div', { class: 'tc-row' }, h('span', null, t), rm)
+        }))
+      : h('p', { class: 'menu-text' }, '还没有标签')
+    const okBtn = h('button', { class: 'menu-btn primary', type: 'button' }, '添加')
+    okBtn.addEventListener('click', () => void add(input.value))
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        void add(input.value)
+      }
+    })
+    const others = tagCounts.map((t) => t.tag).filter((t) => !tags.includes(t))
+    const suggest = others.length > 0
+      ? h('div', { class: 'tc-suggest' }, h('div', { class: 'menu-title', style: 'flex-basis:100%;margin:0' }, '已有标签（点一下加上）'),
+          ...others.slice(0, 60).map((t) => {
+            const b = h('button', { type: 'button' }, t)
+            b.addEventListener('click', () => void add(t))
+            return b
+          }))
+      : null
+    box.replaceChildren(
+      h('div', { class: 'menu-title' }, '标签'),
+      list,
+      h('div', { class: 'tc-add' }, input, okBtn),
+      ...(suggest ? [suggest] : [])
+    )
+    input.focus()
+  }
+  render()
+  openPopover(anchor, box, { width: 260, align: 'end' })
 }
 
 /** 问一句"确定吗"：两个按钮，危险的那个靠右。确认后做 onOk */
@@ -714,13 +819,70 @@ function categoryMenu(c: Category, x: number, y: number): void {
   openPopover({ x, y }, box, { width: 180 })
 }
 
+/* ── 标签栏 ── */
+
+/** 多选时给几篇一起打一个标签 */
+function openTagPicker(anchor: Element, ids: number[]): void {
+  const input = h<HTMLInputElement>('input', { class: 'menu-input', type: 'text', placeholder: '输入标签后回车' })
+  const box = h('div', { class: 'menu' }, h('div', { class: 'menu-title' }, `给这 ${ids.length} 篇打标签`))
+  const go = async (raw: string): Promise<void> => {
+    const tag = raw.replace(/[,，、;；]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)
+    if (!tag) return
+    closePopover?.()
+    const n = await window.paperlite.addTagToReadings(ids, tag)
+    showToast(n > 0 ? `已给 ${n} 篇加上标签「${tag}」` : `这 ${ids.length} 篇都已有标签「${tag}」`)
+    await refreshShelf()
+  }
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') void go(input.value)
+  })
+  const ok = h('button', { class: 'menu-btn primary', type: 'button' }, '添加')
+  ok.addEventListener('click', () => void go(input.value))
+  box.appendChild(h('div', { class: 'menu-row' }, input, ok))
+  if (tagCounts.length > 0) {
+    box.appendChild(h('div', { class: 'tc-suggest' }, ...tagCounts.slice(0, 40).map((t) => {
+      const b = h('button', { type: 'button' }, t.tag)
+      b.addEventListener('click', () => void go(t.tag))
+      return b
+    })))
+  }
+  openPopover(anchor, box, { width: 260 })
+}
+
+function tagMenu(tag: string, x: number, y: number): void {
+  const box = h('div', { class: 'menu' },
+    menuItem('重命名…', () => {
+      closePopover?.()
+      void (async () => {
+        const name = await askText({ x, y }, { title: `把标签「${tag}」改成`, value: tag })
+        if (!name || name === tag) return
+        const res = await window.paperlite.renameTag(tag, name)
+        if (!res.ok) {
+          showToast(res.error ?? '没能重命名')
+          return
+        }
+        if (tagFilter === tag) tagFilter = name.trim().slice(0, 60)
+        showToast(`已把标签「${tag}」改成「${name.trim()}」`)
+        await refreshShelf()
+      })()
+    }),
+    menuItem('删除这个标签', async () => {
+      closePopover?.()
+      const n = await window.paperlite.deleteTag(tag)
+      if (tagFilter === tag) tagFilter = null
+      showToast(`已从 ${n} 篇上删掉标签「${tag}」`)
+      await refreshShelf()
+    }, 'danger'))
+  openPopover({ x, y }, box, { width: 200 })
+}
+
 const CATEGORY_PALETTE = ['#8b84ff', '#4f9cf9', '#2fb38a', '#e0a63a', '#e2725b', '#d96bb1', '#46b8d6', '#8f9bb3', '#b58b5a', '#7cc043']
 
 function renderSidebar(): void {
   const n = (pred: (r: ShelfItem) => boolean): string => String(shelfItems.filter(pred).length)
   $('#cat-all .count').textContent = n(() => true)
   $('#cat-none .count').textContent = n((r) => r.categoryIds.length === 0)
-  $('#cat-all').classList.toggle('toggle-on', active === 'all')
+  $('#cat-all').classList.toggle('toggle-on', active === 'all' && tagFilter === null)
   $('#cat-none').classList.toggle('toggle-on', active === 'none')
   $('#cat-trash').classList.toggle('toggle-on', active === 'trash')
   $('#cat-trash .count').textContent = String(trashItems.length)
@@ -740,11 +902,38 @@ function renderSidebar(): void {
       return b
     })
   )
+  // 标签：点一下按标签筛，右键重命名/删除
+  const tagList = $('#tag-list')
+  if (tagCounts.length === 0) {
+    tagList.replaceChildren(h('div', { class: 'nav-empty' }, '没有标签'))
+    return
+  }
+  tagList.replaceChildren(
+    ...tagCounts.map((t) => {
+      const b = h('button', { class: 'nav-item nav-tag' + (tagFilter === t.tag ? ' toggle-on' : ''), type: 'button', title: t.kind === 1 ? '来源自动带的标签；右键可重命名或删除' : '右键可重命名或删除' },
+        h('span', { class: 'nav-hash' }, '#'),
+        h('span', { class: 'nav-name' }, t.tag),
+        h('span', { class: 'count' }, String(t.count)))
+      b.addEventListener('click', () => {
+        tagFilter = tagFilter === t.tag ? null : t.tag
+        active = 'all'
+        items = shelfItems
+        clearSelection(false)
+        hideHover()
+        render()
+      })
+      b.addEventListener('contextmenu', (e) => {
+        e.preventDefault()
+        tagMenu(t.tag, e.clientX, e.clientY)
+      })
+      return b
+    })
+  )
 }
 
 /* ── 渲染 ── */
 
-/** 当前视图下该显示的论文：书架上的还是回收站里的，再按分类和搜索词筛 */
+/** 当前视图下该显示的论文：书架上的还是回收站里的，再按分类、标签、阅读状态和搜索词筛，最后排序 */
 function currentShown(): ShelfItem[] {
   const kw = ($('#search') as HTMLInputElement).value.trim().toLowerCase()
   const inCat = (r: ShelfItem): boolean =>
@@ -757,7 +946,14 @@ function currentShown(): ShelfItem[] {
       (m?.keywords ?? []).join(' '), r.tags.join(' ')
     ].some((s) => !!s && s.toLowerCase().includes(kw))
   }
-  return (inTrash() ? trashItems : shelfItems).filter((r) => inCat(r) && match(r))
+  const list = (inTrash() ? trashItems : shelfItems).filter((r) => {
+    if (!inCat(r) || !match(r)) return false
+    if (inTrash()) return true
+    if (tagFilter && !r.tags.includes(tagFilter)) return false
+    if (readFilter !== 'all' && readStateOf(r) !== readFilter) return false
+    return true
+  })
+  return sortItems(list)
 }
 
 /** 标题旁的两个按钮：回收站里才能清空，书架上才能多选 */
@@ -774,10 +970,14 @@ function renderGrid(): void {
   shelf.replaceChildren(...shown.map(makeCard))
   $('#shelf-title').textContent = inTrash()
     ? '回收站'
-    : active === 'all' ? '全部论文' : active === 'none' ? '未分类' : (categories.find((c) => c.id === active)?.name ?? '')
+    : tagFilter
+      ? `标签：#${tagFilter}`
+      : active === 'all' ? '全部论文' : active === 'none' ? '未分类' : (categories.find((c) => c.id === active)?.name ?? '')
+  const parts: string[] = [`${shown.length} 篇`]
+  if (!inTrash() && readFilter !== 'all') parts.push({ unread: '未读', reading: '在读', done: '读完' }[readFilter])
   $('#shelf-sub').textContent = inTrash()
     ? shown.length > 0 ? `${shown.length} 篇，保留 30 天 · 点卡片可以放回或彻底删除` : '0 篇，保留 30 天'
-    : `${shown.length} 篇`
+    : parts.join(' · ')
   renderHead()
 
   const kw = ($('#search') as HTMLInputElement).value.trim()
@@ -788,12 +988,16 @@ function renderGrid(): void {
     $('#empty-text').textContent = '移出书架的论文会在这里保留 30 天，期间随时可以放回来。'
   } else {
     const noPaper = shelfItems.length === 0
-    $('#empty-title').textContent = noPaper ? '书架还是空的' : kw ? `没有找到和「${kw}」相关的论文` : '这里还没有论文'
+    $('#empty-title').textContent = noPaper
+      ? '书架还是空的'
+      : kw ? `没有找到和「${kw}」相关的论文` : tagFilter ? `标签「${tagFilter}」下没有论文` : '这里还没有论文'
     $('#empty-text').textContent = noPaper
       ? '点右上角的「导入」，把 PDF 文件拖进这个窗口，或者从 Zotero 把文献库搬过来。'
       : kw
         ? '可以搜标题、中文标题、期刊、作者、关键词和标签。'
-        : '在论文卡片右上角的菜单里，可以把论文加进这个分类。'
+        : tagFilter || readFilter !== 'all'
+          ? '换个标签或阅读状态试试。'
+          : '在论文卡片右上角的菜单里，可以把论文加进这个分类、编辑信息或打标签。'
   }
 }
 
@@ -805,6 +1009,7 @@ function render(): void {
 /** 切换左栏选中的是哪一栏 */
 function setActive(sel: CatSel): void {
   active = sel
+  tagFilter = null
   items = inTrash() ? trashItems : shelfItems
   // 换了栏目，之前选中的看不见了：选择作废（Zotero 也是这样）
   clearSelection(false)
@@ -814,14 +1019,18 @@ function setActive(sel: CatSel): void {
 
 /** 重新读一遍数据。显示的论文没变时卡片原地更新（不换元素），免得鼠标正悬停着的卡片被重绘 */
 export async function refreshShelf(): Promise<void> {
-  const [list, trash, cats] = await Promise.all([
+  const [list, trash, cats, tags] = await Promise.all([
     window.paperlite.listReadings(),
     window.paperlite.listTrash(),
-    window.paperlite.listCategories()
+    window.paperlite.listCategories(),
+    window.paperlite.listTags()
   ])
   shelfItems = list
   trashItems = trash
   categories = cats
+  tagCounts = tags
+  // 正筛着的标签没人用了：回到不筛
+  if (tagFilter && !tags.some((t) => t.tag === tagFilter)) tagFilter = null
   items = inTrash() ? trash : list
   // 正选着的分类被删掉了（比如在右键菜单里删的）：回到"全部"
   if (typeof active === 'number' && !cats.some((c) => c.id === active)) active = 'all'
@@ -939,6 +1148,19 @@ export function initShelf(): void {
   $('#cat-none').addEventListener('click', () => setActive('none'))
   $('#cat-trash').addEventListener('click', () => setActive('trash'))
   $('#cat-add').addEventListener('click', () => void createCategory($('#cat-add')))
+  // 排序、按阅读状态筛选
+  const sortSel = $('#sort') as HTMLSelectElement
+  sortSel.addEventListener('change', () => {
+    sortBy = sortSel.value as SortKey
+    clearSelection(false)
+    renderGrid()
+  })
+  const readSel = $('#read-filter') as HTMLSelectElement
+  readSel.addEventListener('change', () => {
+    readFilter = readSel.value as ReadFilter
+    clearSelection(false)
+    renderGrid()
+  })
   // 回收站：全部彻底删掉
   $('#trash-empty').addEventListener('click', () =>
     confirmBox($('#trash-empty'), {
@@ -990,6 +1212,10 @@ export function initShelf(): void {
     }
     if (act === 'category') {
       openCategoryPicker($('#sel-bar [data-act="category"]'), ids)
+      return
+    }
+    if (act === 'tag') {
+      openTagPicker($('#sel-bar [data-act="tag"]'), ids)
       return
     }
     if (act === 'trash') {
